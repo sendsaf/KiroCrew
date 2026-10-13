@@ -116,21 +116,44 @@ export const EMBED_STALL_MS = 10_000
 /** Ceiling of the failing poll's back-off. Exported for tests. */
 export const EMBED_STALL_POLL_MAX_MS = 30_000
 
+interface PollState {
+  status: string
+  data?: { running?: boolean }
+  dataUpdatedAt: number
+  errorUpdatedAt: number
+}
+
+/** Where the current run of failed reads began, per query key. Keyed on the
+ *  last success it follows, so a success starts a fresh run. */
+type FailureRuns = Map<string, { after: number; since: number }>
+
+/** How long the current run of failed reads has lasted, in ms; 0 while the
+ *  read is healthy. Measured from the run's FIRST failure, not from the last
+ *  success: a key that never succeeded has no success time at all, and a tab
+ *  that was hidden (the poll pauses there) carries a success time from before
+ *  it was hidden, so either would read one dropped request as a long outage.
+ *  Exported for tests. */
+export function embedOutageMs(runs: FailureRuns, key: string, state: PollState): number {
+  if (state.status !== 'error') {
+    runs.delete(key)
+    return 0
+  }
+  let run = runs.get(key)
+  if (!run || run.after !== state.dataUpdatedAt) {
+    run = { after: state.dataUpdatedAt, since: state.errorUpdatedAt }
+    runs.set(key, run)
+  }
+  return state.errorUpdatedAt - run.since
+}
+
 /** Next poll delay. A healthy poll runs at the running/idle cadence. A failing
  *  one keeps that cadence until the outage reaches EMBED_STALL_MS (so the stall
  *  is noticed on time), then waits as long as the outage has lasted, up to the
  *  ceiling, so a dead endpoint is not hit every second forever. Exported for
  *  tests. */
-export function embedPollInterval(state: {
-  status: string
-  data?: { running?: boolean }
-  dataUpdatedAt: number
-  errorUpdatedAt: number
-}): number {
+export function embedPollInterval(state: PollState, outage: number): number {
   const base = state.data?.running ? RUNNING_POLL_MS : 5000
-  if (state.status !== 'error') return base
-  const outage = state.errorUpdatedAt - state.dataUpdatedAt
-  if (outage < EMBED_STALL_MS) return base
+  if (state.status !== 'error' || outage < EMBED_STALL_MS) return base
   return Math.min(EMBED_STALL_POLL_MAX_MS, Math.max(base, outage))
 }
 
@@ -175,7 +198,10 @@ function ChatEmbed({
     return () => { window.removeEventListener('focus', reload); window.removeEventListener('mc-config-changed', reload) }
   }, [])
 
-  const { data: slotData, refetch, isPlaceholderData, isError, dataUpdatedAt, errorUpdatedAt } = useQuery({
+  // One failure-run record per query key, shared by the poll cadence and the
+  // stall notice so both measure the same outage.
+  const failureRunsRef = useRef<FailureRuns>(new Map())
+  const { data: slotData, refetch, isPlaceholderData, isError, status, dataUpdatedAt, errorUpdatedAt } = useQuery({
     queryKey: ['app-sdk-embed', slotKey, limit],
     queryFn: () => api.get<ChatSlotData>(
       '/api/chat/slots/' + encodeURIComponent(slotKey) + '?limit=' + limit,
@@ -186,7 +212,10 @@ function ChatEmbed({
     // under the new slot's header while its first read is in flight.
     placeholderData: (prev, prevQuery) =>
       prevQuery && (prevQuery.queryKey as unknown[])[1] === slotKey ? prev : undefined,
-    refetchInterval: (query) => embedPollInterval(query.state),
+    refetchInterval: (query) => embedPollInterval(
+      query.state,
+      embedOutageMs(failureRunsRef.current, `${String(query.queryKey[1])}:${String(query.queryKey[2])}`, query.state),
+    ),
   })
 
   // The last SETTLED page for this slot. A placeholder covers the in-flight
@@ -202,14 +231,23 @@ function ChatEmbed({
   // the narrower page. An ambient poll error on a settled page (nothing being
   // widened) is not the bar's to report.
   const widenFailed = isError && limit > EMBED_PAGE_LIMIT && slotData == null && settled != null
-  // The poll on the page shown has kept failing for EMBED_STALL_MS since its
-  // last success (gateway restart, deleted session, lost permission). The page
-  // is then a stale snapshot: its `running` says nothing about now, so it is
-  // not shown as running, and the notice above the composer says so.
-  const stalled = isError && slotData != null && !widenFailed && errorUpdatedAt - dataUpdatedAt >= EMBED_STALL_MS
+  // The poll on the page shown has kept failing for EMBED_STALL_MS, counted
+  // from the first failure of the run (gateway restart, deleted session, lost
+  // permission). The page is then a stale snapshot: its `running` says nothing
+  // about now, so it is not shown as running, and the notice above the
+  // composer says so.
+  const outage = embedOutageMs(failureRunsRef.current, `${slotKey}:${limit}`, { status, data: slotData, dataUpdatedAt, errorUpdatedAt })
+  const stalled = isError && slotData != null && !widenFailed && outage >= EMBED_STALL_MS
 
   const messages = shown?.messages ?? EMPTY_MESSAGES
   const running = !stalled && (shown?.running ?? false)
+  // A stale page's half-written reply must not keep its live caret: render
+  // the tail as a settled row while the poll is stalled.
+  const listMessages = useMemo(() => {
+    const last = messages[messages.length - 1]
+    if (!stalled || last?.role !== 'streaming') return messages
+    return [...messages.slice(0, -1), { ...last, role: 'assistant' }]
+  }, [messages, stalled])
   const title = shown?.title ?? ''
   // No page at all and the read failed: the transcript is unavailable, which is
   // not the same thing as an empty session — say so, with the retry.
@@ -362,7 +400,7 @@ function ChatEmbed({
           allowed to offer the tier (#5434). */}
       <ChatMessageList
         ref={listRef}
-        messages={messages}
+        messages={listMessages}
         running={running}
         onApprove={approve}
         onApproveBatch={approveBatch}
@@ -423,7 +461,7 @@ function ChatEmbed({
             className="text-[12px] text-accent underline bg-transparent border-none cursor-pointer hover:text-accent-hover"
             onClick={() => { void refetch() }}
           >
-            {i18nT('components.chatPane.retry')}
+            {i18nT('appSdk.chatEmbed.reconnect')}
           </button>
         </div>
       )}

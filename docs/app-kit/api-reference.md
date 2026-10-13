@@ -129,12 +129,13 @@ moves. Omitted, the 240-pixel default applies.
 
 The embed polls the session about once a second while the agent works and
 every five seconds otherwise. A failed poll is retried at the same pace and
-stays silent. Once polls have failed for 10 seconds since the last success (the
-gateway restarted, the session was deleted, or access was lost), the transcript
-stays on its last update, the header stops showing the session as running, and a
-notice with a Retry button appears above the composer. The poll then backs off,
-waiting as long as the outage has lasted, up to 30 seconds between reads. The
-first successful read clears the notice.
+stays silent. Once polls have kept failing for 10 seconds, counted from the
+first failure (the gateway restarted, the session was deleted, or access was
+lost), the transcript stays on its last update, the header stops showing the
+session as running, a half-written reply loses its live caret, and a notice with
+a Reconnect button appears above the composer. The poll then backs off, waiting
+as long as the outage has lasted, up to 30 seconds between reads. The first
+successful read clears the notice.
 
 ## Native Chat Panel
 

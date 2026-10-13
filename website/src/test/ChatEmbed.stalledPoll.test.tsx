@@ -16,12 +16,16 @@ vi.mock('../app-sdk/index', () => ({
 }))
 
 vi.mock('../app-sdk/ChatMessageList', () => ({
-  default: ({ running }: { running: boolean }) => (
-    <div data-testid="chat-message-list" data-running={String(running)} />
+  default: ({ running, messages }: { running: boolean; messages: { role: string }[] }) => (
+    <div
+      data-testid="chat-message-list"
+      data-running={String(running)}
+      data-tail-role={messages[messages.length - 1]?.role ?? ''}
+    />
   ),
 }))
 
-import ChatEmbed, { EMBED_STALL_MS, EMBED_STALL_POLL_MAX_MS, embedPollInterval } from '../app-sdk/ChatEmbed'
+import ChatEmbed, { EMBED_STALL_MS, EMBED_STALL_POLL_MAX_MS, embedOutageMs, embedPollInterval } from '../app-sdk/ChatEmbed'
 
 const RUNNING_PAGE = {
   messages: [{ role: 'user', content: 'hi', ts: 1 }],
@@ -85,13 +89,37 @@ describe('ChatEmbed stalled poll', () => {
     expect(mockGet.mock.calls.length).toBeLessThan(20)
   })
 
-  it('clears the notice when Retry succeeds', async () => {
+  it('drops the live caret: a stale half-written reply renders as settled', async () => {
+    const page = { ...RUNNING_PAGE, messages: [...RUNNING_PAGE.messages, { role: 'streaming', content: 'part', ts: 2 }] }
+    mockGet.mockResolvedValueOnce(page).mockRejectedValue(new Error('gateway down'))
+    await mount()
+    expect(screen.getByTestId('chat-message-list').dataset.tailRole).toBe('streaming')
+    await advance(EMBED_STALL_MS + 2000)
+    expect(screen.getByTestId('chat-message-list').dataset.tailRole).toBe('assistant')
+  })
+
+  it('times the outage from its first failure, not from a success long before', async () => {
+    // The poll pauses while the tab is hidden, so the last success can be far
+    // older than the first failure; one failed read on return is not a stall.
+    mockGet.mockResolvedValueOnce(RUNNING_PAGE).mockRejectedValueOnce(new Error('blip')).mockResolvedValue(RUNNING_PAGE)
+    await mount()
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    await advance(1000)
+    expect(mockGet).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('chat-embed-stalled')).toBeNull()
+    expect(screen.getByText('streaming')).toBeInTheDocument()
+    // ...and the next read goes out on the running cadence, not the ceiling.
+    await advance(1000)
+    expect(mockGet).toHaveBeenCalledTimes(3)
+  })
+
+  it('clears the notice when Reconnect succeeds', async () => {
     mockGet.mockResolvedValueOnce(RUNNING_PAGE).mockRejectedValue(new Error('gateway down'))
     await mount()
     await advance(EMBED_STALL_MS + 2000)
     expect(screen.getByTestId('chat-embed-stalled')).toBeInTheDocument()
     mockGet.mockResolvedValue({ ...RUNNING_PAGE, running: false })
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })) })
     await advance(100)
     expect(screen.queryByTestId('chat-embed-stalled')).toBeNull()
   })
@@ -99,17 +127,35 @@ describe('ChatEmbed stalled poll', () => {
 
 describe('embedPollInterval', () => {
   const ok = (running: boolean) => ({ status: 'success', data: { running }, dataUpdatedAt: 0, errorUpdatedAt: 0 })
+  const failing = { status: 'error', data: { running: true }, dataUpdatedAt: 0, errorUpdatedAt: 0 }
 
   it('uses the running and idle cadence while healthy', () => {
-    expect(embedPollInterval(ok(true))).toBe(1000)
-    expect(embedPollInterval(ok(false))).toBe(5000)
+    expect(embedPollInterval(ok(true), 0)).toBe(1000)
+    expect(embedPollInterval(ok(false), 0)).toBe(5000)
   })
 
   it('keeps the cadence until the stall, then waits as long as the outage, up to the ceiling', () => {
-    const failing = (outage: number) => ({ status: 'error', data: { running: true }, dataUpdatedAt: 1000, errorUpdatedAt: 1000 + outage })
-    expect(embedPollInterval(failing(500))).toBe(1000)
-    expect(embedPollInterval(failing(EMBED_STALL_MS - 1))).toBe(1000)
-    expect(embedPollInterval(failing(12_000))).toBe(12_000)
-    expect(embedPollInterval(failing(600_000))).toBe(EMBED_STALL_POLL_MAX_MS)
+    expect(embedPollInterval(failing, 500)).toBe(1000)
+    expect(embedPollInterval(failing, EMBED_STALL_MS - 1)).toBe(1000)
+    expect(embedPollInterval(failing, 12_000)).toBe(12_000)
+    expect(embedPollInterval(failing, 600_000)).toBe(EMBED_STALL_POLL_MAX_MS)
+  })
+})
+
+describe('embedOutageMs', () => {
+  const err = (dataUpdatedAt: number, errorUpdatedAt: number) => ({ status: 'error', dataUpdatedAt, errorUpdatedAt })
+
+  it('starts at zero for a key that never succeeded', () => {
+    const runs = new Map()
+    expect(embedOutageMs(runs, 'k', err(0, 1_791_900_000_000))).toBe(0)
+    expect(embedOutageMs(runs, 'k', err(0, 1_791_900_004_000))).toBe(4000)
+  })
+
+  it('measures from the first failure of the run and resets on success', () => {
+    const runs = new Map()
+    expect(embedOutageMs(runs, 'k', err(1000, 600_000))).toBe(0)
+    expect(embedOutageMs(runs, 'k', err(1000, 615_000))).toBe(15_000)
+    expect(embedOutageMs(runs, 'k', { status: 'success', dataUpdatedAt: 616_000, errorUpdatedAt: 615_000 })).toBe(0)
+    expect(embedOutageMs(runs, 'k', err(616_000, 620_000))).toBe(0)
   })
 })

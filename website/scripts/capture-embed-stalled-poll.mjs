@@ -50,8 +50,9 @@ for (const [theme, width] of [['dark', 720], ['light', 720], ['dark', 360]]) {
 
   const streaming = await page.getByText('streaming', { exact: true }).count()
   const notice = await page.getByTestId('chat-embed-stalled').count()
-  console.log(`[${LABEL} ${theme} ${width}] reads=${reads} streaming=${streaming > 0} notice=${notice > 0}`)
-  if (ASSERT && (streaming > 0 || notice === 0 || reads > 12)) {
+  const reconnect = await page.getByRole('button', { name: 'Reconnect' }).count()
+  console.log(`[${LABEL} ${theme} ${width}] reads=${reads} streaming=${streaming > 0} notice=${notice > 0} reconnect=${reconnect > 0}`)
+  if (ASSERT && (streaming > 0 || notice === 0 || reconnect === 0 || reads > 12)) {
     console.error('FAIL: stale page still reads as running, or the poll did not back off')
     failures++
   }

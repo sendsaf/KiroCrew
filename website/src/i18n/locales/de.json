@@ -354,8 +354,9 @@
     "chatEmbed": {
       "agent_is_working": "Agent arbeitet...",
       "chat_message": "Chat-Nachricht",
-      "connection_lost": "Verbindung zu dieser Sitzung verloren. Angezeigt wird der letzte Stand.",
+      "connection_lost": "Verbindung zu diesem Chat verloren. Angezeigt wird der letzte Stand.",
       "message": "Nachricht...",
+      "reconnect": "Neu verbinden",
       "send": "Senden",
       "send_message": "Nachricht senden",
       "session_ready_type_a_message_to_start": "Sitzung bereit. Geben Sie eine Nachricht ein, um zu beginnen.",

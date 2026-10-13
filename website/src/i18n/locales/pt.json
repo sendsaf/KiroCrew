@@ -360,8 +360,9 @@
     "chatEmbed": {
       "agent_is_working": "O agente está trabalhando...",
       "chat_message": "Mensagem do chat",
-      "connection_lost": "A conexão com esta sessão foi perdida. Mostrando a última atualização.",
+      "connection_lost": "A conexão com este chat foi perdida. Mostrando a última atualização.",
       "message": "Mensagem...",
+      "reconnect": "Reconectar",
       "send": "Enviar",
       "send_message": "Enviar mensagem",
       "session_ready_type_a_message_to_start": "Sessão pronta. Digite uma mensagem para começar.",
