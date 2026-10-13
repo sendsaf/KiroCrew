@@ -251,13 +251,13 @@ def _target_kind(word: _Word, homes: "frozenset[str]", quote_breaks: "set[int]")
     if text.startswith("~") and kinds[0] == "u" and (len(text) == 1 or text[1] == "/"):
         return "home" if _is_dir_itself(text[1:]) else None
     match = _HOME_VAR_RE.match(text)
-    # The whole reference must come from ONE quoting run: ``"$HO""ME"`` and
-    # ``$HO''ME`` expand HO followed by literal text, not HOME.
+    # The ``$``, brace and name must come from ONE quoting run: ``"$HO""ME"`` expands
+    # HO then ME. A quote inside a ``${HOME:-x}`` default still expands HOME.
     if (
         match
         and len(set(kinds[: match.end()])) == 1
         and kinds[0] != "s"
-        and not any(0 < at < match.end() for at in quote_breaks)
+        and not any(0 < at < (6 if text.startswith("${") else 5) for at in quote_breaks)
     ):
         return "home" if _is_dir_itself(text[match.end() :]) else None
     # Literal home paths also count; the Windows word split can read backslashes

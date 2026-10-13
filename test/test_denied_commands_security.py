@@ -11263,6 +11263,11 @@ class TestRecursiveForceRmFloor:
             "RM -fr $HOME''",
             'RM -fr "$HOME"""/',
             'RM -fr "$HOME">/dev/null',
+            # A quote inside the default leaves the name whole: each expands HOME.
+            "RM -fr ${HOME:-''}",
+            'RM -fr "${HOME:-""}"',
+            "RM -fr ${HOME:=''}",
+            'RM -fr ${HOME:?""}',
         ],
     )
     def test_home_variable_spellings_are_denied(self, command):
