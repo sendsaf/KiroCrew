@@ -30,7 +30,9 @@ import FollowUpBar from '../components/FollowUpBar'
 import ChatFooter from '../pages/chat/ChatFooter'
 import { deriveFollowUpOptions } from './protocol'
 import { useComposerDraft } from './useComposerDraft'
-import { useEmbedStop, EmbedStopButton, type EmbedStopState } from './useEmbedStop'
+import { useEmbedStop, type EmbedStopState } from './useEmbedStop'
+import { StopControls } from '../components/chat-input/StopControls'
+import { useStopEscapeHatch } from '../hooks/useStopEscapeHatch'
 import { useAppApi, useAppInfo } from './index'
 import { appApiSendWire } from './appSendWire'
 import { sendTurn, mintSendId } from '../chat-core/transport/sendTurn'
@@ -536,6 +538,13 @@ function ChatEmbed({
     api, slotKey, running, serverStopState: shown?.stop_state, onSettled: refetchNow,
   })
   const showStop = running && !draft.trim()
+  const { escaped: killingEscaped } = useStopEscapeHatch(stopState)
+  // One status while a stop is under way: the header and the placeholder say
+  // "Stopping" with the footer, instead of "streaming" / "Agent is working".
+  const stopUnderWay = running && (stopState !== 'idle' || !!shown?.stopping)
+  // The footer says "Killing…" once the force stop runs; the header and the
+  // placeholder follow it rather than keep saying "Stopping…".
+  const stopLabel = stopState === 'killing' ? i18nT('components.chatInput.killing') : i18nT('components.chatInput.stopping')
 
   // Resolve a pending tool approval from inside the embed.
   //
@@ -608,7 +617,7 @@ function ChatEmbed({
           <span className={`w-2 h-2 rounded-full shrink-0 ${running ? 'bg-ok animate-pulse' : 'bg-accent'}`} />
           <span className="text-[13px] font-semibold text-text-strong truncate flex-1">{title || slotKey}</span>
           {agent && <span className="text-[10px] font-mono text-muted">{agent}</span>}
-          {running && <span className="text-[10px] text-ok font-mono">{i18nT('appSdk.chatEmbed.streaming')}</span>}
+          {running && <span className={`text-[10px] font-mono ${stopUnderWay ? 'text-danger' : 'text-ok'}`}>{stopUnderWay ? stopLabel : i18nT('appSdk.chatEmbed.streaming')}</span>}
         </div>
       )}
 
@@ -698,12 +707,30 @@ function ChatEmbed({
         </div>
       )}
 
-      {(stopError || stopState === 'soft_pending') && (
+      {/* The press hints describe the Stop button, so they show only while it
+          is on screen; typing a draft swaps it for Send, which queues. */}
+      {(stopError || (showStop && (stopState === 'soft_pending' || (stopState === 'killing' && killingEscaped)))) && (
         <div className={`shrink-0 px-3 pt-2 ${frameless ? '' : 'bg-bg-accent'}`}>
           {stopError ? (
-            <ErrorNotice testId="chat-embed-stop-error" message={stopError} />
+            <>
+              {/* No hand-off: the embed's composer draft is unsaved local state that the hand-off's navigation to the main chat would discard. */}
+              <ErrorNotice testId="chat-embed-stop-error" message={stopError} />
+            </>
+          ) : stopState === 'killing' ? (
+            // An instruction, not a status line: the same press re-sends the force stop.
+            <span className="text-xs text-muted" data-testid="chat-embed-stop-hint">
+              <span className="text-text">{i18nT('components.chatInput.click_again_to_force_stop')}</span>
+              {' · '}
+              {i18nT('components.chatInput.taking_longer_than_expected')}
+            </span>
           ) : (
-            <span className="text-xs text-muted" data-testid="chat-embed-stop-hint">{i18nT('components.chatInput.click_again_to_force_stop')}</span>
+            // The cost sits beside the instruction, where the user decides,
+            // not only in the button's tooltip: force stop drops queued work.
+            <span className="text-xs text-muted" data-testid="chat-embed-stop-hint">
+              <span className="text-text">{i18nT('components.chatInput.click_again_to_force_stop')}</span>
+              {' · '}
+              {i18nT('components.chatInput.force_kill_discards_in_progress_work_and_queued')}
+            </span>
           )}
         </div>
       )}
@@ -718,11 +745,14 @@ function ChatEmbed({
           value={draft}
           onChange={e => setDraft(e.target.value)}
           onKeyDown={e => submitOnEnter(e, () => send())}
-          placeholder={running ? i18nT('appSdk.chatEmbed.agent_is_working') : (placeholder || i18nT('appSdk.chatEmbed.message'))}
+          placeholder={stopUnderWay ? stopLabel : running ? i18nT('appSdk.chatEmbed.agent_is_working') : (placeholder || i18nT('appSdk.chatEmbed.message'))}
           disabled={sendMutation.isPending}
         />
         {showStop ? (
-          <EmbedStopButton stopState={stopState} onStop={onStop} />
+          // The main composer's own Stop control; its hints are drawn above the
+          // composer instead of beside the button, where a narrow embed has no
+          // room for them.
+          <StopControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={onStop} inlineHints={false} guideTarget={false} />
         ) : (
         <button
           className="p-2 rounded-md bg-accent text-accent-fg disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-80 transition-opacity"

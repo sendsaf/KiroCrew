@@ -17,8 +17,6 @@
  * embed's existing `/api/chat` grant already covers.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader2, Square } from 'lucide-react'
-import { motion } from 'framer-motion'
 import { handleStopPress, isEscalationState } from '../utils/stopDebounce'
 import { i18nT } from '../i18n/t'
 import type { AppApi } from './scopedApi'
@@ -98,50 +96,4 @@ export function useEmbedStop({ api, slotKey, running, serverStopState, onSettled
   }, [stop, stopState])
 
   return { stopState, onStop, stopError: error }
-}
-
-/** The Stop control, drawn where the embed's send button sits. */
-export function EmbedStopButton({ stopState, onStop }: { stopState: EmbedStopState; onStop: () => void }) {
-  if (stopState === 'killing') {
-    return (
-      <button
-        type="button"
-        className="p-2 rounded-md bg-danger text-danger-fg hover:opacity-80 transition-opacity"
-        onClick={onStop}
-        title={i18nT('components.chatInput.killing')}
-        aria-label={i18nT('components.chatInput.killing_session')}
-        data-testid="chat-embed-stop-killing"
-      >
-        <Loader2 size={16} className="animate-spin" />
-      </button>
-    )
-  }
-  if (stopState === 'soft_pending') {
-    return (
-      <motion.button
-        type="button"
-        className="p-2 rounded-md bg-danger/10 text-danger hover:bg-danger/20 transition-colors"
-        onClick={onStop}
-        title={i18nT('components.chatInput.force_kill_discards_in_progress_work_and_queued')}
-        aria-label={i18nT('components.chatInput.force_kill_session_discards_in_progress_work_and')}
-        animate={{ opacity: [0.8, 1, 0.8] }}
-        transition={{ duration: 1.2, repeat: Infinity }}
-        data-testid="chat-embed-stop-pending"
-      >
-        <Square size={16} fill="currentColor" />
-      </motion.button>
-    )
-  }
-  return (
-    <button
-      type="button"
-      className="p-2 rounded-md text-danger hover:bg-danger/10 transition-colors"
-      onClick={onStop}
-      title={i18nT('components.chatInput.stop_generation')}
-      aria-label={i18nT('components.chatInput.stop_generation')}
-      data-testid="chat-embed-stop"
-    >
-      <Square size={16} fill="currentColor" />
-    </button>
-  )
 }
