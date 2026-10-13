@@ -5,7 +5,9 @@
  * Manages its own state via useAppApi() + React Query. No Redux dependency.
  *
  * State management: polling via useQuery refetchInterval.
- * Poll faster during streaming (1s), slower when idle (5s).
+ * Poll faster during streaming (1s), slower when idle (5s). A poll that keeps
+ * failing backs off to at most 30s, and after EMBED_STALL_MS without a success
+ * the page on screen is flagged as stale instead of still reading as running.
  *
  * The poll is BOUNDED (chat-core P5-e): it asks the slot-detail endpoint for
  * the newest `EMBED_PAGE_LIMIT` rows, and the transcript's "load earlier" bar
@@ -107,6 +109,30 @@ const RUNNING_POLL_MS = 1000
  *  so the window spans two polls: one slow read must not flash the indicator
  *  under a reply that is still arriving. */
 export const EMBED_STREAM_IDLE_MS = RUNNING_POLL_MS * 2 + 500
+/** How long the poll may keep failing, measured from its last success, before
+ *  the page on screen is reported as stale. Shorter outages stay silent so a
+ *  single dropped poll does not flash a notice. Exported for tests. */
+export const EMBED_STALL_MS = 10_000
+/** Ceiling of the failing poll's back-off. Exported for tests. */
+export const EMBED_STALL_POLL_MAX_MS = 30_000
+
+/** Next poll delay. A healthy poll runs at the running/idle cadence. A failing
+ *  one keeps that cadence until the outage reaches EMBED_STALL_MS (so the stall
+ *  is noticed on time), then waits as long as the outage has lasted, up to the
+ *  ceiling, so a dead endpoint is not hit every second forever. Exported for
+ *  tests. */
+export function embedPollInterval(state: {
+  status: string
+  data?: { running?: boolean }
+  dataUpdatedAt: number
+  errorUpdatedAt: number
+}): number {
+  const base = state.data?.running ? RUNNING_POLL_MS : 5000
+  if (state.status !== 'error') return base
+  const outage = state.errorUpdatedAt - state.dataUpdatedAt
+  if (outage < EMBED_STALL_MS) return base
+  return Math.min(EMBED_STALL_POLL_MAX_MS, Math.max(base, outage))
+}
 
 function ChatEmbed({
   slotKey,
@@ -149,7 +175,7 @@ function ChatEmbed({
     return () => { window.removeEventListener('focus', reload); window.removeEventListener('mc-config-changed', reload) }
   }, [])
 
-  const { data: slotData, refetch, isPlaceholderData, isError } = useQuery({
+  const { data: slotData, refetch, isPlaceholderData, isError, dataUpdatedAt, errorUpdatedAt } = useQuery({
     queryKey: ['app-sdk-embed', slotKey, limit],
     queryFn: () => api.get<ChatSlotData>(
       '/api/chat/slots/' + encodeURIComponent(slotKey) + '?limit=' + limit,
@@ -160,10 +186,7 @@ function ChatEmbed({
     // under the new slot's header while its first read is in flight.
     placeholderData: (prev, prevQuery) =>
       prevQuery && (prevQuery.queryKey as unknown[])[1] === slotKey ? prev : undefined,
-    refetchInterval: (query) => {
-      const running = query.state.data?.running ?? false
-      return running ? RUNNING_POLL_MS : 5000
-    },
+    refetchInterval: (query) => embedPollInterval(query.state),
   })
 
   // The last SETTLED page for this slot. A placeholder covers the in-flight
@@ -175,13 +198,19 @@ function ChatEmbed({
   const settled = settledRef.current?.slot === slotKey ? settledRef.current.data : undefined
   const shown = slotData ?? settled
 
-  const messages = shown?.messages ?? EMPTY_MESSAGES
-  const running = shown?.running ?? false
-  const title = shown?.title ?? ''
   // The widen failed: the wider read errored and the rows on screen are still
   // the narrower page. An ambient poll error on a settled page (nothing being
   // widened) is not the bar's to report.
   const widenFailed = isError && limit > EMBED_PAGE_LIMIT && slotData == null && settled != null
+  // The poll on the page shown has kept failing for EMBED_STALL_MS since its
+  // last success (gateway restart, deleted session, lost permission). The page
+  // is then a stale snapshot: its `running` says nothing about now, so it is
+  // not shown as running, and the notice above the composer says so.
+  const stalled = isError && slotData != null && !widenFailed && errorUpdatedAt - dataUpdatedAt >= EMBED_STALL_MS
+
+  const messages = shown?.messages ?? EMPTY_MESSAGES
+  const running = !stalled && (shown?.running ?? false)
+  const title = shown?.title ?? ''
   // No page at all and the read failed: the transcript is unavailable, which is
   // not the same thing as an empty session — say so, with the retry.
   const loadFailed = isError && shown == null
@@ -381,6 +410,21 @@ function ChatEmbed({
       {startAtBottom && (
         <div className="relative">
           <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={scrollToBottom} />
+        </div>
+      )}
+
+      {/* No hand-off: the embed's composer draft is unsaved local state that
+          the hand-off's navigation to the main chat would discard. */}
+      {stalled && (
+        <div className="shrink-0 mx-3 my-2 flex items-start gap-2">
+          <ErrorNotice className="flex-1" testId="chat-embed-stalled" message={i18nT('appSdk.chatEmbed.connection_lost')} />
+          <button
+            type="button"
+            className="text-[12px] text-accent underline bg-transparent border-none cursor-pointer hover:text-accent-hover"
+            onClick={() => { void refetch() }}
+          >
+            {i18nT('components.chatPane.retry')}
+          </button>
         </div>
       )}
 

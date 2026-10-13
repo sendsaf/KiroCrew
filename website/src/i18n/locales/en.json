@@ -58,6 +58,7 @@
   "appSdk": {
     "chatEmbed": {
       "chat_message": "Chat message",
+      "connection_lost": "Lost connection to this session. Showing its last update.",
       "send": "Send",
       "send_message": "Send message",
       "session_ready_type_a_message_to_start": "Session ready. Type a message to start.",

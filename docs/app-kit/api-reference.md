@@ -127,6 +127,15 @@ moves. Omitted, the 240-pixel default applies.
 </div>
 ```
 
+The embed polls the session about once a second while the agent works and
+every five seconds otherwise. A failed poll is retried at the same pace and
+stays silent. Once polls have failed for 10 seconds since the last success (the
+gateway restarted, the session was deleted, or access was lost), the transcript
+stays on its last update, the header stops showing the session as running, and a
+notice with a Retry button appears above the composer. The poll then backs off,
+waiting as long as the outage has lasted, up to 30 seconds between reads. The
+first successful read clears the notice.
+
 ## Native Chat Panel
 
 `ChatPanel` mounts Kiro Crew's native chat experience for an existing session. The required

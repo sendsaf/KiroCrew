@@ -348,6 +348,7 @@
     "chatEmbed": {
       "agent_is_working": "에이전트가 작업 중…",
       "chat_message": "채팅 메시지",
+      "connection_lost": "이 세션과의 연결이 끊겼습니다. 마지막 업데이트를 표시합니다.",
       "message": "메시지…",
       "send": "보내기",
       "send_message": "메시지 보내기",

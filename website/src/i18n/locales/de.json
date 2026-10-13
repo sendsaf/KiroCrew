@@ -354,6 +354,7 @@
     "chatEmbed": {
       "agent_is_working": "Agent arbeitet...",
       "chat_message": "Chat-Nachricht",
+      "connection_lost": "Verbindung zu dieser Sitzung verloren. Angezeigt wird der letzte Stand.",
       "message": "Nachricht...",
       "send": "Senden",
       "send_message": "Nachricht senden",

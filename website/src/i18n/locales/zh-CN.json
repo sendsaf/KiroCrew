@@ -348,6 +348,7 @@
     "chatEmbed": {
       "agent_is_working": "代理正在工作…",
       "chat_message": "聊天消息",
+      "connection_lost": "与此会话的连接已断开，显示的是最后一次更新。",
       "message": "输入消息…",
       "send": "发送",
       "send_message": "发送消息",
