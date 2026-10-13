@@ -29,7 +29,9 @@ answer, and it is worth telling the person which template came closest.
 ## 2. "Keep this one"
 
 `dashboard_apply`. No arguments, because what it installs is the page that was staged
--- so what lands is provably what they looked at.
+-- so what lands is provably what they looked at. The person may also press Keep or
+Discard on the preview themselves, so re-read your `[DASHBOARD]` block before calling
+`dashboard_apply`.
 
 ## 3. "Go back"
 
