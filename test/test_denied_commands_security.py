@@ -9419,6 +9419,79 @@ class TestSandboxEscapeSshSelf:
         assert _denied_by("ssh 127.0.0.? id") == self._RULE
         assert _denied_by("ssh remo?e.example.com id") is None
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "* *",
+            "0 9 * * 1",
+            "*/5 * * * *",
+            "0 * * * *",
+            "* * * * * /usr/bin/backup",
+            "schedules: 0 9 * * 1 and 30 2 1 * *",
+            "sudo * *",
+        ],
+    )
+    def test_repeated_glob_word_is_not_a_self_target(self, text):
+        # A cron schedule repeats ``*``.  Read as an argv, the first ``*`` can
+        # name an ssh-family program and the second one was checked as its
+        # self-host operand.  But the second copy expands to the same file
+        # list as the first, so it adds no name the verb word did not already
+        # supply, and a lone ``*`` is allowed.  Refusing it refused every
+        # cron expression in any command or tool argument.
+        assert not security._is_ssh_to_self(text)
+        assert _denied_by(text) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "* localhost",
+            "* * localhost",
+            "* * 127.0.0.1 id",
+            "* -o hostname=localhost *",
+            "s?h s?h localhost",
+            "s* *",
+            "s?h *",
+            "ssh *",
+            "ssh * *",
+            "/usr/bin/s?h localho?t id",
+            "* * 0",
+            # The repeated word's first match is the program PATH, so a
+            # ``host:`` prefix in it is a remote operand the second time.
+            "localhost:dir/s?p localhost:dir/s?p out",
+            "localhost:dir/r?ync localhost:dir/r?ync out",
+        ],
+    )
+    def test_repeated_glob_skip_keeps_every_other_self_target(self, cmd):
+        # The skip covers only the IDENTICAL glob word.  A different glob
+        # (``s* *``: ``*`` matches more files than ``s*``), a glob operand of a
+        # literal verb, and any literal self host after the repeated word
+        # (still in host position) stay refused.
+        assert _denied_by(cmd) == self._RULE
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "s?h -F /dev/null s?h id",
+            "s?h s?h id",
+            "* *",
+            "0 9 * * 1",
+            "* -o *",
+            "s?h.exe -F /dev/null s?h.exe id",
+        ],
+    )
+    def test_repeated_glob_still_checks_the_program_name_as_a_host(
+        self, monkeypatch, tmp_path, cmd
+    ):
+        # Where ``s?h`` matches only ``ssh``, ``s?h -F /dev/null s?h id`` runs
+        # ``ssh -F /dev/null ssh id``: the repeated word's first match lands in
+        # host position.  A hosts file that aliases ``ssh`` to loopback makes
+        # that a self dial, so the skip must still check that name.
+        hosts = tmp_path / "hosts"
+        hosts.write_text("127.0.0.1 localhost ssh ssh.exe\n")
+        monkeypatch.setattr(_argv_floor, "_hosts_file_paths", lambda: (str(hosts),))
+        monkeypatch.setattr(_argv_floor, "_HOSTS_FILE_CACHE", {})
+        assert _denied_by(cmd) == self._RULE
+
     def test_dns_alias_fails_closed_until_resolved(self, monkeypatch):
         # A hostname this floor cannot classify textually may still resolve
         # to a loopback or local address (a DNS alias).  The verdict comes

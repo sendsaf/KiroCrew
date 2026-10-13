@@ -1321,6 +1321,8 @@ _FLAT_SUBSTITUTION_RE = re.compile(r"\$\(([^()`$]*)\)|`([^`()$]*)`")
 # deny floor cannot consult the filesystem, so a pattern that CAN match is
 # treated as matching -- an over-approximation toward deny.
 _GLOB_CHARS: frozenset[str] = frozenset("*?[")
+# A glob word with no quote, expansion or operator: two copies expand alike.
+_PLAIN_GLOB_WORD_RE = re.compile(r"(?=[^*?\[]*[*?\[])[a-z0-9_.*?\[\]/+:,%@=-]+\Z")
 
 
 def _glob_can_name_ssh_verb(probe: str) -> bool:
@@ -3232,6 +3234,12 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                 if not rsync_rsh_pending and not rsync_rsh_exported and rsync_rsh_carried_self:
                     return True
             positional_pending = verb in ("ssh", "sftp")
+            glob_verb_word = (
+                token
+                if _PLAIN_GLOB_WORD_RE.fullmatch(token)
+                and not _GLOB_CHARS.intersection(token.rpartition("/")[0])
+                else None
+            )
             option_shadow = False  # previous token was an option that may take a value
             value_shadow = False  # previous token was an option that CONSUMES a value
             value_shadow_ambiguous = False  # ...but its folded letter is case-ambiguous
@@ -3418,6 +3426,24 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                     forward_value_letter = ""
                     option_shadow = False
                     value_shadow = False
+                elif glob_verb_word is not None and arg == glob_verb_word and not option_shadow:
+                    # The verb's own glob word again (``* *``, a cron line)
+                    # expands to the files the verb word did; the one new
+                    # operand is its first match, the program path itself
+                    # (``s?h -F x s?h`` -> ``ssh -F x ssh``), so each such
+                    # path is host-checked. A dotted ``ssh.exe`` never
+                    # resolves, so its hosts-file entry is what is read.
+                    head, sep, base = glob_verb_word.rpartition("/")
+                    for cand in (v + ext for v in _SSH_FAMILY_VERBS for ext in ("", ".exe")):
+                        exe = cand.endswith(".exe")
+                        if fnmatch.fnmatchcase(cand, base) and (
+                            _operand_targets_self(head + sep + cand, host_position=not exe)
+                            or (exe and not sep and _hosts_file_verdict(cand) is True)
+                        ):
+                            return True
+                    option_shadow = False
+                    value_shadow = False
+                    value_shadow_ambiguous = False
                 else:
                     # An operand, or the value of the preceding option.  Check
                     # it either way (fail-closed — see the docstring); only an

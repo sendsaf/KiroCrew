@@ -306,7 +306,13 @@ def _url_payload_command(n: int) -> str:
 #: other caller are byte-identical, and the stream suspension still wins. Then by
 #: 4 more because only a value no earlier pass touched is deferred: a partly
 #: claimed value is still redacted per delta, gaps and all.
-_PACKAGE_LINE_BUDGET = 29_165
+#:
+#: Raised again, from 29,165, for the ssh-self floor's repeated-glob skip: an
+#: operand that is the same plain glob word the verb was read from (``* *`` in a
+#: cron schedule) expands to the same files, so only its one new operand, the
+#: program path it matches, is host-checked. One pattern, one branch and their
+#: comments; every other operand check is unchanged.
+_PACKAGE_LINE_BUDGET = 29_191
 
 #: Ceiling on any ONE file in the package. This is what the bound is really for --
 #: a package total says nothing about a single file growing back into a second
