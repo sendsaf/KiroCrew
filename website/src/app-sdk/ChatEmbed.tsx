@@ -30,6 +30,7 @@ import FollowUpBar from '../components/FollowUpBar'
 import ChatFooter from '../pages/chat/ChatFooter'
 import { deriveFollowUpOptions } from './protocol'
 import { useComposerDraft } from './useComposerDraft'
+import { useEmbedStop, EmbedStopButton, type EmbedStopState } from './useEmbedStop'
 import { useAppApi, useAppInfo } from './index'
 import { appApiSendWire } from './appSendWire'
 import { sendTurn, mintSendId } from '../chat-core/transport/sendTurn'
@@ -129,6 +130,10 @@ function isOwnUserRow(m: ChatMessage, sendId: string): boolean {
 interface ChatSlotData {
   messages?: ChatMessage[]
   running?: boolean
+  /** A stop is in flight (the slot's `_stopping`). */
+  stopping?: boolean
+  /** The stop machine's phase; drives Stop's escalation. */
+  stop_state?: EmbedStopState
   title?: string
   /** Older rows exist beyond the bounded page. */
   has_more?: boolean
@@ -524,6 +529,14 @@ function ChatEmbed({
     sendMutation.mutate({ msg, draftText, override: override != null, sendId: mintSendId(), slot: slotKey })
   }, [draft, setDraft, sendMutation, slotKey])
 
+  // Stop sits where Send does while a turn runs and the draft is empty (a
+  // draft mid-turn still sends, which queues it), as in the main composer.
+  const refetchNow = useCallback(() => { void refetch() }, [refetch])
+  const { stopState, onStop, stopError } = useEmbedStop({
+    api, slotKey, running, serverStopState: shown?.stop_state, onSettled: refetchNow,
+  })
+  const showStop = running && !draft.trim()
+
   // Resolve a pending tool approval from inside the embed.
   //
   // Without this the group header rendered a dead "Approval needed" label with
@@ -634,12 +647,13 @@ function ChatEmbed({
           ) : undefined,
           // The main chat's working indicator (ChatFooter, shared with ChatPage
           // and ChatPane), after the last row, so a running turn reads as "the
-          // reply is coming" where the reply will land. The poll carries no
-          // stop or compaction state, so only the plain running branch applies.
+          // reply is coming" where the reply will land. The poll carries the
+          // stop phase but no compaction state, so the compaction branch never applies.
           belowRows: (
             <ChatFooter
               running={running}
-              stopping={false}
+              stopping={shown?.stopping ?? false}
+              stopState={stopState}
               state={running ? 'streaming' : ''}
               lastRole={tail?.role ?? ''}
               streamTick={tail?.role === 'streaming' ? (tail.content?.length ?? 0) : 0}
@@ -684,6 +698,16 @@ function ChatEmbed({
         </div>
       )}
 
+      {(stopError || stopState === 'soft_pending') && (
+        <div className={`shrink-0 px-3 pt-2 ${frameless ? '' : 'bg-bg-accent'}`}>
+          {stopError ? (
+            <ErrorNotice testId="chat-embed-stop-error" message={stopError} />
+          ) : (
+            <span className="text-xs text-muted" data-testid="chat-embed-stop-hint">{i18nT('components.chatInput.click_again_to_force_stop')}</span>
+          )}
+        </div>
+      )}
+
       <div className={`flex items-end gap-2 px-3 py-2 shrink-0 ${frameless ? '' : 'border-t border-border bg-bg-accent'}`}>
         <textarea
           ref={textareaRef}
@@ -697,6 +721,9 @@ function ChatEmbed({
           placeholder={running ? i18nT('appSdk.chatEmbed.agent_is_working') : (placeholder || i18nT('appSdk.chatEmbed.message'))}
           disabled={sendMutation.isPending}
         />
+        {showStop ? (
+          <EmbedStopButton stopState={stopState} onStop={onStop} />
+        ) : (
         <button
           className="p-2 rounded-md bg-accent text-accent-fg disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-80 transition-opacity"
           onClick={() => send()}
@@ -706,6 +733,7 @@ function ChatEmbed({
         >
           {sendMutation.isPending ? <Loader2 size={16} className="animate-spin" /> : <ArrowUp size={16} />}
         </button>
+        )}
       </div>
     </div>
   )
