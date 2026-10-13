@@ -145,6 +145,10 @@ export interface DashboardRead {
   structure_locked?: boolean
   /** Set on a `preview` read: this body is the staged page, not the record. */
   preview?: boolean
+  /** The crewmate's tab shows the SUGGESTIONS page instead of this read's page: the
+   *  gateway's one decision (`dashboard_agentic.shows_suggestions`), which the
+   *  crewmate's turn block is told too. Absent on every other read. */
+  suggestions?: boolean
 }
 
 /** A dashboard template's manifest. Mirrors `TemplateManifest`. */
