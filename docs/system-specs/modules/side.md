@@ -448,7 +448,7 @@ relative target against the session's work dir, which the sensitive-path and
 `filesystem.read` checks never see, so such a call is refused. Every other name is refused: an MCP tool is always
 `mcp__<server>__<tool>`, two calls under one id in a turn leave the name
 unknown (`AcpClient`), and its `bash` streams no shell command the gate can
-judge (`test_side_readonly_deepseek.py`). Another harness has its own
+judge (`test_side_readonly_deepseek.py`). A name proves the tool only when stock dsh registered it, so the gate plugin's load marker lists every enabled loader entry and where each read name is registered, and the launch records the verdict (`tool_gate.deepseek_read_only_owner_issue`): every entry must be a stock `@deepseek-ai/` package that hosts no operator code, a loader built-in or Crew's gate, the global `read` / `grep` / `glob` must be held by a running `dsh-tool-fs` / `dsh-tool-fs-search` with no scoped layer shadowing them, and a per-agent scope made after load is covered by the stock-only rule. Any other composition, or a marker that cannot say, makes every deepseek side turn `REJECT_ALL` (`deepseek_read_only_issue` on the permission event, refused in `llm_helpers`). Another harness has its own
 pre-approval surface (claude-agent-acp `permissions.allow` /
 `bypassPermissions`) that neither the derived spec nor the host gate can see:
 a call it pre-approves would run with no READ_ONLY decision and no SEL row. Off the set,
