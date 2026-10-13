@@ -277,7 +277,22 @@ def _url_payload_command(n: int) -> str:
 #: are two catalog rows the keystone both enforces (one row would need a top-level
 #: alternation, which leaves the linear fragment matcher); only grep's text
 #: selector lets ``aws-account-id=`` pass.
-_PACKAGE_LINE_BUDGET = 28_939
+#:
+#: Raised again, from 28,939, for ``rm_floor``: the argv floor that reads a
+#: recursive-force ``rm`` in any flag or home spelling against the root or home dir
+#: itself, with a word split on the shared quote state machine that drops comments,
+#: heredoc bodies and redirections, per-occurrence reachability that skips printed,
+#: single-quoted, commented and quoted-heredoc substitutions,
+#: and its gated branch at the end of ``is_denied``. No pattern moved.
+#:
+#: Raised again, from 29,335, for the arithmetic-paren stack in ``rm_floor._scan``:
+#: a ``<<`` inside ``((``/``$((`` is a shift, while a heredoc inside ``$(`` or a
+#: subshell is still read as data. No pattern moved.
+#:
+#: Raised again, from 29,341, for ``rm_floor._Scan.quote_breaks``: where each quote
+#: opens or closes inside a word, so ``"$HO""ME"`` and ``$HO''ME`` are the variable
+#: ``HO`` plus literal text, not ``$HOME``. No pattern moved.
+_PACKAGE_LINE_BUDGET = 29_348
 
 #: Ceiling on any ONE file in the package. This is what the bound is really for --
 #: a package total says nothing about a single file growing back into a second
