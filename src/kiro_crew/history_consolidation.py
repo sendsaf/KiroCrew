@@ -1087,6 +1087,11 @@ class HistoryConsolidator:
         # file name like _busy so alias spellings of one transcript share one
         # claim. See _claim_count and _release_count.
         self._counting: dict[str, _CountClaim] = {}
+        # Transcript files a session-end eligibility read is parsing in a worker
+        # thread, keyed like _counting. Held until the thread stops, so a second
+        # expiry or channel end for the same transcript never starts a second
+        # full parse beside it. See consolidate_session.
+        self._session_end_reads: set[str] = set()
         # Called as ``on_abandoned(key, message_count, reason, char_count=0,
         # last_slice=False, retired=False)`` when a span is abandoned, so the
         # owner can tell the user. ``message_count`` is the whole messages
@@ -1770,45 +1775,87 @@ class HistoryConsolidator:
             return
         if _persistence_disabled():
             return
-        total, unconsolidated = self._log.consolidation_counts(key)
-        if unconsolidated < 1:
+        # Idle expiry reaches this on the event loop long after the parsed
+        # transcript cache has dropped the entry, so the eligibility reads below
+        # are cold full parses. They run in _session_end_pass's worker thread;
+        # the loop only pays for a stat and a metadata-line read.
+        if not self._log._path(key).exists():
             return
         # This path consults no time-based throttle at all — every session expiry
         # for the same key fires a fresh consolidation — so the durable backoff
         # stands between a repeatedly failing span and one billed LLM turn per
-        # expiry. Checked here (as well as inside _consolidate()) so the skip is
-        # logged before a task is ever scheduled.
+        # expiry. A key inside its deadline is skipped here, before a task is
+        # scheduled; _session_end_pass re-checks with the counted total.
+        if self._inside_retry_deadline(key):
+            self._logger.info(
+                "consolidate_session skipped for %s: consolidation retry backoff", key
+            )
+            return
+        name = self._log._path(key).name
+        if name in self._session_end_reads:
+            return  # the read in flight schedules the pass for this transcript
+        self._session_end_reads.add(name)
+        t = asyncio.ensure_future(self._session_end_pass(key, name))
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+
+    def _session_end_eligibility(self, key: str) -> tuple[int, int, bool]:
+        """Worker thread: ``(total, unconsolidated, sensitive)`` for *key*.
+
+        One cold parse at most: the sensitive scan reuses the entry the count
+        just published. ``sensitive`` is only computed when there is a tail.
+        """
+        total, unconsolidated = self._log.consolidation_counts(key)
+        if unconsolidated < 1:
+            return total, unconsolidated, False
+        return total, unconsolidated, _session_touched_sensitive(self._log._read_messages(key))
+
+    async def _session_end_pass(self, key: str, name: str) -> None:
+        """Check *key*'s eligibility off the loop, then run its history pass.
+
+        *name* is the transcript file claimed in ``_session_end_reads``. The
+        read is shielded: a cancelled caller leaves the thread to finish, and
+        the claim is released only once it has.
+        """
+        reader = asyncio.ensure_future(asyncio.to_thread(self._session_end_eligibility, key))
+        try:
+            total, unconsolidated, sensitive = await asyncio.shield(reader)
+        except Exception:
+            self._logger.warning(
+                "consolidate_session could not read %s; skipping", key, exc_info=True
+            )
+            return
+        finally:
+            if reader.done():
+                self._session_end_reads.discard(name)
+            else:
+                reader.add_done_callback(lambda _f: self._session_end_reads.discard(name))
+        if unconsolidated < 1:
+            return
+        # Re-checked after the await: another entry point may have claimed this
+        # transcript while the read ran.
+        if self._busy(key):
+            return
         if not self.retry_eligible(key, message_count=total):
             self._logger.info(
                 "consolidate_session skipped for %s: consolidation retry backoff", key
             )
             return
-        # Short-circuit sensitive sessions before scheduling a task
-        messages = self._log._read_messages(key)
-        if _session_touched_sensitive(messages):
+        if sensitive:
             self._logger.info("consolidate_session skipped for %s: sensitive session", key)
             return
+        # No await between the busy check above and this claim.
         self._running.add(key)
-        t = asyncio.create_task(self._consolidate(key, include_history=True))
-        self._tasks.add(t)
-
-        def _on_done(
-            fut: asyncio.Task,  # type: ignore[type-arg]
-            k: str = key,
-        ) -> None:
-            self._tasks.discard(fut)
-            self._running.discard(k)
-            if fut.cancelled():
-                return
-            exc = fut.exception()
-            if exc is None:
-                # A refusal is not a completed pass; leave the throttle unset.
-                if fut.result() is not _CONSOLIDATION_REFUSED:
-                    self._history_consolidated[k] = _time.time()
-            else:
-                self._logger.warning("consolidate_session failed for %s: %s", k, exc)
-
-        t.add_done_callback(_on_done)
+        try:
+            result = await self._consolidate(key, include_history=True)
+        except Exception as exc:
+            self._logger.warning("consolidate_session failed for %s: %s", key, exc)
+            return
+        finally:
+            self._running.discard(key)
+        # A refusal is not a completed pass; leave the throttle unset.
+        if result is not _CONSOLIDATION_REFUSED:
+            self._history_consolidated[key] = _time.time()
 
     async def consolidate_now(self, key: str) -> bool:
         """Consolidate a session synchronously (blocking), draining the tail.
