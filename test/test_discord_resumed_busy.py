@@ -24,9 +24,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from chat_test_helpers import _make_state
-from test_discord import _prime_live
+from test_discord import _PNG, _prime_live
 from test_discord_sessions import _bind_to_chat1, _dispatcher, _log, _message
 
+import kiro_crew.discord.transport_dispatch as td
 from kiro_crew.dashboard import channel_handoff as ch
 from kiro_crew.dashboard import chat_delivery as cd
 from kiro_crew.dashboard import chat_runner as cr
@@ -524,6 +525,210 @@ async def test_a_message_with_attachments_is_never_steered(tmp_path) -> None:
     assert enqueued == []
     assert any("attachment" in t for t in _sent_texts(client)), _sent_texts(client)
     assert any("busy" in t for t in _sent_texts(client)), _sent_texts(client)
+
+
+_CDN = "https://cdn.discordapp.com/attachments/c/m"
+
+
+def _raw_attachment(client, name: str, mimetype: str, body: bytes) -> dict:
+    """A Discord attachment object as the transport receives it, downloadable from the fake."""
+    bodies = getattr(client, "attachment_bodies", None)
+    if bodies is None:
+        bodies = client.attachment_bodies = {}
+
+        async def _download(url: str, dest: str) -> None:
+            with open(dest, "wb") as fh:
+                fh.write(bodies[url])
+
+        client.download_attachment = _download
+    url = f"{_CDN}/{name}"
+    bodies[url] = body
+    return {"filename": name, "content_type": mimetype, "size": len(body), "url": url}
+
+
+def _spy_on_ingest(monkeypatch) -> list[str]:
+    """Every temp path the busy path's ingest created, so the test can check its cleanup."""
+    seen: list[str] = []
+    real = td.process_discord_attachments
+
+    async def _spy(client, raw):
+        result = await real(client, raw)
+        seen.extend(result.temp_paths)
+        return result
+
+    monkeypatch.setattr(td, "process_discord_attachments", _spy)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_raw_discord_picture_queues_instead_of_steering(tmp_path, monkeypatch) -> None:
+    """The transport hands the busy path raw attachments only (Discord ingests in the
+    idle path's prepare step), so the busy path ingests them itself and the picture
+    reaches the slot's queue instead of the attachments refusal."""
+    from pathlib import Path
+
+    from kiro_crew.dashboard.chat_delivery import attachment_meta
+    from kiro_crew.dashboard.slot_queue_repository import PROMPT_IMAGES_ENTRY_KEY
+
+    uploads = tmp_path / "uploads"
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files._UPLOAD_DIR", uploads)
+    temp_paths = _spy_on_ingest(monkeypatch)
+    steer_client = _steerable()
+    dispatcher, client, sessions, state, slot, enqueued = await _bound_to_busy_dashboard(
+        tmp_path, steer_client=steer_client
+    )
+    msg = _message("look at this")
+    msg.attachments = [_raw_attachment(client, "photo.png", "image/png", _PNG)]
+    assert msg.prompt_attachments == ()
+
+    await dispatcher.handle_message(msg)
+
+    steer_client.steer.assert_not_awaited()
+    (entry,) = slot._queue
+    (adopted,) = entry[PROMPT_IMAGES_ENTRY_KEY]
+    assert Path(adopted).parent == uploads
+    assert Path(adopted).read_bytes() == _PNG
+    assert entry["meta"]["images"] == attachment_meta({"images": [adopted]})["images"]
+    assert entry["_directive_user_origin"] is True
+    assert entry["_directive_channel_origin"] is True
+    # The text names the adopted copy, not the download the transport deletes.
+    assert adopted in entry["content"]
+    assert temp_paths and not any(Path(p).exists() for p in temp_paths)
+    assert not any(p in entry["content"] for p in temp_paths)
+    assert slot._pending_steers == []
+    assert slot._steer_attachment_meta == {}
+    assert enqueued == []
+    assert sessions.last_key == ""
+    assert any("Queued" in text for text in _sent_texts(client))
+
+
+@pytest.mark.asyncio
+async def test_a_queued_raw_picture_outlives_transport_cleanup_and_reaches_the_turn(
+    tmp_path, monkeypatch
+) -> None:
+    from pathlib import Path
+
+    from kiro_crew.dashboard.slot_queue_repository import PROMPT_IMAGES_ENTRY_KEY
+
+    uploads = tmp_path / "uploads"
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files._UPLOAD_DIR", uploads)
+    temp_paths = _spy_on_ingest(monkeypatch)
+    steer_client = _steerable()
+    dispatcher, client, sessions, state, slot, enqueued = await _bound_to_busy_dashboard(
+        tmp_path, steer_client=steer_client
+    )
+    msg = _message("!queue look at this")
+    msg.attachments = [_raw_attachment(client, "download.png", "image/png", _PNG)]
+
+    await dispatcher.handle_message(msg)
+
+    # The transport's temp file is gone by the time the reply is sent; the copy stays.
+    assert temp_paths and not any(Path(p).exists() for p in temp_paths)
+    steer_client.steer.assert_not_awaited()
+    (entry,) = slot._queue
+    (adopted,) = entry[PROMPT_IMAGES_ENTRY_KEY]
+    assert Path(adopted).parent == uploads
+    assert Path(adopted).read_bytes() == _PNG
+    state.subagents = None
+    slot.task = None
+    run_chat = MagicMock()
+    monkeypatch.setattr(cr, "_run_chat", run_chat)
+    monkeypatch.setattr(cr, "spawn_guarded_turn", MagicMock(return_value=MagicMock()))
+
+    assert await cr._start_next_queued_turn(state, slot) is True
+    assert run_chat.call_args.kwargs["_prompt_images"] == [adopted]
+    assert Path(adopted).read_bytes() == _PNG
+    assert slot._queue == []
+
+
+@pytest.mark.asyncio
+async def test_a_picture_beside_a_file_the_queue_cannot_adopt_is_refused(
+    tmp_path, monkeypatch
+) -> None:
+    """The queue adopts pictures only. A message that also carries an opaque file
+    (one agent tools would open by its path) would otherwise be reported "Queued"
+    while that path dies with the transport's temp files, so the whole message is
+    refused the way an attachment is. A document's extracted text rides along."""
+    from pathlib import Path
+
+    from kiro_crew.dashboard.channel_handoff import RESUMED_BUSY_ATTACHMENTS_REFUSAL
+
+    uploads = tmp_path / "uploads"
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files._UPLOAD_DIR", uploads)
+    temp_paths = _spy_on_ingest(monkeypatch)
+    steer_client = _steerable()
+    dispatcher, client, sessions, state, slot, enqueued = await _bound_to_busy_dashboard(
+        tmp_path, steer_client=steer_client
+    )
+    msg = _message("!queue the screenshot and the report")
+    msg.attachments = [
+        _raw_attachment(client, "shot.png", "image/png", _PNG),
+        _raw_attachment(client, "bundle.zip", "application/zip", b"PK\x03\x04 not really a zip"),
+    ]
+
+    await dispatcher.handle_message(msg)
+
+    assert slot._queue == []
+    steer_client.steer.assert_not_awaited()
+    assert enqueued == []
+    assert not uploads.exists() or not any(uploads.iterdir())
+    assert len(temp_paths) == 2 and not any(Path(p).exists() for p in temp_paths)
+    assert RESUMED_BUSY_ATTACHMENTS_REFUSAL in _sent_texts(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_change", ["moved", "idle", "closing", "full"])
+async def test_picture_adoption_rechecks_the_target(tmp_path, monkeypatch, target_change):
+    from kiro_crew.prompt_attachments import image_attachments
+
+    uploads = tmp_path / "uploads"
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files._UPLOAD_DIR", uploads)
+    picture = tmp_path / "download.png"
+    picture.write_bytes(_PNG)
+    state = _make_state(tmp_path)
+    slot = _busy(state.get_or_create_slot("chat-1"))
+    slot._acp_client = _steerable()
+    adopt = ch.adopt_attachment_copies
+
+    async def adopt_then_change(attachments):
+        copies = await adopt(attachments)
+        if target_change == "moved":
+            state._slots.pop(slot.key)
+        elif target_change == "idle":
+            slot.task = None
+        elif target_change == "closing":
+            slot.begin_close()
+        else:
+            slot._queue[:] = [
+                {"id": str(index), "content": "waiting"}
+                for index in range(ch.MAX_LIVE_QUEUE_ENTRIES)
+            ]
+        return copies
+
+    monkeypatch.setattr(ch, "adopt_attachment_copies", adopt_then_change)
+    outcome = await ch.hand_to_resumed_slot(
+        state,
+        "dashboard:chat-1",
+        "look at the picture",
+        mode="steer",
+        has_attachments=True,
+        prompt_attachments=image_attachments([str(picture)]),
+    )
+
+    assert outcome.kind == ch.HANDOFF_REFUSED
+    assert (
+        outcome.reason
+        == {
+            "moved": ch.REFUSED_MOVED,
+            "idle": ch.REFUSED_IDLE,
+            "closing": ch.REFUSED_CLOSING,
+            "full": ch.REFUSED_QUEUE_FULL,
+        }[target_change]
+    )
+    assert list(uploads.iterdir()) == []
+    assert picture.read_bytes() == _PNG
+    assert all(entry["content"] == "waiting" for entry in slot._queue)
+    slot._acp_client.steer.assert_not_awaited()
 
 
 @pytest.mark.asyncio
