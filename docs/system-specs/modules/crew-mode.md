@@ -611,6 +611,27 @@ Duplicate affordance, so the three duplicate entry points read as one flow.
 routes at `/api/agents/{name}/capabilities` use schema version 1. Preview ends
 in `/preview`; PUT requires its opaque preview token and the GET revision.
 Unknown fields, null sets, stale sources and ambiguous names are refused.
+Following is reversible: POST `/detach` with only the GET revision drops the
+inheritance intent and leaves the member on its private copy
+(`legacy_snapshot`), whose bytes are the saved effective spec, unchanged, so
+no value is dropped or loosened and later Parent changes stop reaching it.
+It works with the Parent missing, and refuses `not_inherited`, a stale
+revision, a pending save (`materialization_pending`) and a hand-edited file
+(`materialization_changed`), so only reviewed bytes become the member's own.
+It also refuses a setup an independent copy cannot keep:
+`detach_tool_limits_unkept` when a launched server turns single tools off
+(chat start checks that against the backend only for a saved setup), and
+`detach_removal_unkept` when the Parent is a template Crew owns and the
+member removed something (the fork refresh re-applies that template's
+plumbing). The governed spec is written before the intent is dropped, so a
+failed write leaves the reviewed setup in place.
+A governance answer newer than the save is applied to the kept copy rather
+than refused, since a member whose Parent is gone could never reconcile it;
+sanitizing only withholds. The pane's **Stop following the parent** button
+sits beside the mode badge while a member follows, with a confirm dialog that
+names the crew editor's template pane as where the kept copy is edited (this
+pane shows an independent member read-only); enrolling again keeps every
+local choice, as a legacy enrollment does.
 The pane shows its stale notice ("The saved version changed ... Reload from
 server") only for the 409 codes a reload can resolve, which the backend names
 `stale_*` or `*_changed` (`stale_revision`, `stale_binding`,

@@ -1291,6 +1291,85 @@ class CapabilityService:
             member, {**body, "preview_token": preview["preview_token"]}, reset_parent=True
         )
 
+    def detach(self, member: str, body: Any) -> dict:
+        """Stop following the Parent: the member keeps its saved values as its own.
+
+        The member's private copy already holds the materialized effective spec,
+        so dropping the inheritance intent leaves an independent private copy
+        (``legacy_snapshot``) with exactly the values the member runs today. No
+        value is recomputed or loosened. Only verified saved bytes are kept: a
+        pending save or a drifted file is refused, so the member never keeps
+        bytes nobody reviewed, and a governance answer newer than the save is
+        applied to the kept copy. The Parent itself need not be readable: a
+        missing Parent is a reason to leave.
+        """
+        if not isinstance(body, dict) or set(body) != {"revision"}:
+            raise CapabilityError("invalid_request", 400)
+        if not isinstance(body["revision"], str):
+            raise CapabilityError("invalid_revision", 400)
+        snap = self._snapshot(member)
+        if body["revision"] != snap["revision"]:
+            raise CapabilityError("stale_revision")
+        if not snap["intent"]:
+            raise CapabilityError("not_inherited")
+        root = kiro_agents_dir_path()
+        with ExitStack() as locks:
+
+            def mutate(document: dict) -> None:
+                locks.enter_context(agents_spec_lock(root))
+                locks.enter_context(agent_state._locked())
+                fresh = self._snapshot(member, document, snap)
+                if fresh["revision"] != snap["revision"]:
+                    raise CapabilityError("stale_revision")
+                intent = fresh["intent"]
+                if not intent:
+                    raise CapabilityError("not_inherited")
+                if intent.get("status") != "saved":
+                    raise CapabilityError("materialization_pending")
+                lineage = agent_state.get_fork_info(fresh["target"], strict=True)
+                if not lineage or lineage["private_to"] != member:
+                    raise CapabilityError("foreign_private_copy")
+                if _digest(fresh["spec"]) != intent.get("materialized"):
+                    raise CapabilityError("materialization_changed")
+                # Chat start refuses single-tool limits on a backend that cannot
+                # enforce them only for a saved setup; an independent copy is
+                # started without that check, so the limits would stop holding.
+                if tool_limited_servers(fresh["spec"]):
+                    raise CapabilityError("detach_tool_limits_unkept")
+                # A private copy of a template Crew owns gets that template's
+                # plumbing re-applied by the fork refresh, which would bring
+                # back anything this member removed.
+                if _parent_is_owned(fresh) and any(
+                    override.get("action") == "remove"
+                    for section in SECTIONS
+                    for override in intent["overrides"].get(section, {}).values()
+                ):
+                    raise CapabilityError("detach_removal_unkept")
+                # A governance answer newer than the save is applied here, not
+                # refused: with the Parent gone the member cannot reconcile, so
+                # refusing would leave it stuck. Sanitizing only withholds.
+                governed = copy.deepcopy(fresh["spec"])
+                if intent.get("governance_generation") != governance_answer_generation():
+                    sanitize_agent_config_governance(governed)
+                # Spec first: a failed write leaves the intent, and so the
+                # member's reviewed setup, in place.
+                if governed != fresh["spec"]:
+                    atomic_write(
+                        fresh["path"],
+                        json.dumps(governed, indent=2) + "\n",
+                        restrict_to_owner=True,
+                    )
+                state = agent_state._read(strict=True)
+                state[fresh["target"]].pop("capabilities")
+                agent_state._write(state)
+                return None
+
+            self._write_bindings({member: snap}, mutate)
+        from kiro_crew.agent_discovery import clear_list_agents_cache
+
+        clear_list_agents_cache()
+        return self.get(member)
+
     def _finish_publish(self, member: str, expected_template: str, name: str) -> dict:
         """Clear only this publication's lineage, with normal config-first locks."""
         snapshot = self._snapshot(member)

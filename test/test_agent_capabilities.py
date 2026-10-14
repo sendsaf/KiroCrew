@@ -620,6 +620,7 @@ async def test_http_owner_boundary(editor, caller, app_id, expected):
         if expected != 200:
             for method, path in (
                 ("post", "/api/agents/A/capabilities/preview"),
+                ("post", "/api/agents/A/capabilities/detach"),
                 ("put", "/api/agents/A/capabilities"),
             ):
                 response = await getattr(client, method)(path, json={})
@@ -642,6 +643,12 @@ async def test_http_owner_boundary(editor, caller, app_id, expected):
             "/api/agents/detail/" + prepared["template"], json={"model": "auto"}
         )
         assert response.status == 409
+        current = await (await client.get("/api/agents/A/capabilities")).json()
+        response = await client.post(
+            "/api/agents/A/capabilities/detach", json={"revision": current["revision"]}
+        )
+        assert response.status == 200
+        assert (await response.json())["mode"] == "legacy_snapshot"
 
 
 def test_whole_reset_restores_parent_and_keeps_member_metadata(editor):
@@ -3716,3 +3723,280 @@ def test_unenrolled_member_gets_no_backend_warning(editor):
     service, home, specs, parent = editor
     _set_member_backend(home, "codex")
     assert service.get("A")["backend_warning"] is None
+
+
+def _detach(service, member="A"):
+    return service.detach(member, {"revision": service.get(member)["revision"]})
+
+
+def test_stop_following_keeps_the_saved_values_as_the_members_own(editor):
+    """Following the Parent is reversible. The member keeps exactly the bytes
+    it runs today, and a later Parent change does not reach it."""
+    service, home, specs, parent = editor
+    save(
+        service,
+        [
+            {"section": "prompt", "id": "prompt", "action": "set", "value": "mine"},
+            {"section": "tools", "id": "read", "action": "remove"},
+        ],
+        enroll=True,
+    )
+    before = spec_for(home, specs)
+    target = json.loads((home / "config.json").read_text())["agents"]["A"]["kiro_agent"]
+    # The agents directory is shared with the Kiro CLI and IDE: stopping
+    # adds, renames and removes no agent file there.
+    agent_files = sorted(p.name for p in specs.iterdir())
+
+    view = _detach(service)
+
+    assert sorted(p.name for p in specs.iterdir()) == agent_files
+    assert view["mode"] == "legacy_snapshot"
+    assert agent_state.get_capabilities(target) is None
+    assert agent_state.get_fork_info(target) == {"forked_from": "parent", "private_to": "A"}
+    assert json.loads((home / "config.json").read_text())["agents"]["A"]["kiro_agent"] == target
+    assert spec_for(home, specs) == before
+    parent["prompt"] = "upstream"
+    (specs / "parent.json").write_text(json.dumps(parent))
+    assert service.get("A")["parent_changes"] == []
+    assert spec_for(home, specs) == before
+    # The way back in stays open and keeps every local choice.
+    save(service, enroll=True)
+    assert spec_for(home, specs)["prompt"] == "mine"
+    assert spec_for(home, specs)["tools"] == []
+    assert service.get("A")["mode"] == "inherited"
+
+
+def test_stop_following_refuses_a_member_that_does_not_follow(editor):
+    service, home, specs, parent = editor
+    with pytest.raises(CapabilityError, match="not_inherited"):
+        _detach(service)
+    assert len(list(specs.glob("*.json"))) == 1
+
+
+@pytest.mark.parametrize("body", [{}, {"revision": 1}, {"revision": "r", "enroll": False}, []])
+def test_stop_following_rejects_a_malformed_request(editor, body):
+    service, home, specs, parent = editor
+    save(service, enroll=True)
+    with pytest.raises(CapabilityError) as exc:
+        service.detach("A", body)
+    assert exc.value.status == 400
+    assert service.get("A")["mode"] == "inherited"
+
+
+def test_stop_following_refuses_a_stale_revision(editor):
+    service, home, specs, parent = editor
+    save(service, enroll=True)
+    revision = service.get("A")["revision"]
+    save(service, [{"section": "prompt", "id": "prompt", "action": "set", "value": "x"}])
+    with pytest.raises(CapabilityError, match="stale_revision"):
+        service.detach("A", {"revision": revision})
+    assert service.get("A")["mode"] == "inherited"
+
+
+def test_stop_following_never_freezes_unreviewed_bytes(editor):
+    """A hand-edited private file is not what the owner reviewed, so it is
+    not made the member's own. The intent stays until the drift is resolved."""
+    service, home, specs, parent = editor
+    save(service, enroll=True)
+    spec = spec_for(home, specs)
+    spec["prompt"] = "untracked"
+    (specs / (spec["name"] + ".json")).write_text(json.dumps(spec))
+    with pytest.raises(CapabilityError, match="materialization_changed"):
+        _detach(service)
+    assert service.get("A")["mode"] == "inherited"
+
+
+def test_stop_following_refuses_a_pending_save(editor):
+    service, home, specs, parent = editor
+    save(service, enroll=True)
+    target = json.loads((home / "config.json").read_text())["agents"]["A"]["kiro_agent"]
+    state = json.loads((home / "agent_model_state.json").read_text())
+    state[target]["capabilities"]["status"] = "pending"
+    (home / "agent_model_state.json").write_text(json.dumps(state))
+    with pytest.raises(CapabilityError, match="materialization_pending"):
+        _detach(service)
+    assert agent_state.get_capabilities(target) is not None
+
+
+def test_stop_following_works_when_the_parent_is_gone(editor):
+    """A missing Parent is a reason to leave it, not a reason to be stuck."""
+    service, home, specs, parent = editor
+    save(service, enroll=True)
+    before = spec_for(home, specs)
+    (specs / "parent.json").unlink()
+    assert service.get("A")["template"]["available"] is False
+    view = _detach(service)
+    assert view["mode"] == "legacy_snapshot"
+    assert spec_for(home, specs) == before
+
+
+def test_stop_following_applies_a_newer_governance_answer_with_the_parent_gone(editor, monkeypatch):
+    """With the Parent gone a member cannot reconcile a newer governance
+    answer, so stopping follow applies it to the kept copy instead of
+    refusing. The kept copy only loses what the answer withholds."""
+    from kiro_crew import agent_capabilities as capabilities
+
+    service, home, specs, parent = editor
+    save(service, enroll=True)
+    (specs / "parent.json").unlink()
+    generation = capabilities.governance_answer_generation()
+    monkeypatch.setattr(capabilities, "governance_answer_generation", lambda: generation + 1)
+
+    def withhold_search(spec, *args, **kwargs):
+        spec.get("mcpServers", {}).pop("search", None)
+
+    monkeypatch.setattr(capabilities, "sanitize_agent_config_governance", withhold_search)
+    before = spec_for(home, specs)
+    assert "search" in before["mcpServers"]
+
+    assert _detach(service)["mode"] == "legacy_snapshot"
+
+    after = spec_for(home, specs)
+    assert "search" not in after["mcpServers"]
+    assert {k: v for k, v in after.items() if k != "mcpServers"} == {
+        k: v for k, v in before.items() if k != "mcpServers"
+    }
+
+
+def test_stop_following_leaves_the_file_untouched_on_a_current_governance_answer(
+    editor, monkeypatch
+):
+    from kiro_crew import agent_capabilities as capabilities
+
+    service, home, specs, parent = editor
+    save(service, enroll=True)
+    before = spec_for(home, specs)
+    path = specs / (before["name"] + ".json")
+    raw = path.read_bytes()
+    monkeypatch.setattr(
+        capabilities,
+        "sanitize_agent_config_governance",
+        lambda *a, **k: pytest.fail("current governance needs no new sanitize"),
+    )
+    _detach(service)
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.asyncio
+async def test_http_stop_following_maps_each_refusal(editor, monkeypatch):
+    """The detach route answers a bad body 400, a refusal by its code and an
+    unreadable source 503, never a raw 500."""
+    from types import SimpleNamespace
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard.handlers.agent_capabilities import _SERVICE
+    from kiro_crew.dashboard.routes.agents import register
+
+    service, _, _, _ = editor
+
+    @web.middleware
+    async def identity(request, handler):
+        request["user"] = "owner"
+        request["app"] = ""
+        return await handler(request)
+
+    app = web.Application(middlewares=[identity])
+    app["state"] = SimpleNamespace(owner_id="owner", push_refresh=lambda _: None)
+    app[_SERVICE] = service
+    register(app)
+    path = "/api/agents/A/capabilities/detach"
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(path, data="{", headers={"content-type": "application/json"})
+        assert (response.status, (await response.json())["code"]) == (400, "invalid_json")
+        revision = (await (await client.get("/api/agents/A/capabilities")).json())["revision"]
+        response = await client.post(path, json={"revision": revision})
+        assert (response.status, (await response.json())["code"]) == (409, "not_inherited")
+
+        def unreadable(*args, **kwargs):
+            raise OSError("disk")
+
+        monkeypatch.setattr(service, "detach", unreadable)
+        response = await client.post(path, json={"revision": revision})
+        assert (response.status, (await response.json())["code"]) == (
+            503,
+            "capabilities_unavailable",
+        )
+
+
+def test_a_detached_member_passes_the_chat_start_seam(editor):
+    """After stopping follow, chat start takes the unenrolled path: the start
+    seam names the member's own private copy and checks no saved intent."""
+    service, home, specs, parent = editor
+    save(service, enroll=True)
+    target = json.loads((home / "config.json").read_text())["agents"]["A"]["kiro_agent"]
+    _detach(service)
+    assert prepare_member_capabilities("A") == {
+        "template": target,
+        "revision": "",
+        "status": "unverified",
+    }
+    # A hand edit of the independent copy does not block a start.
+    spec = spec_for(home, specs)
+    spec["prompt"] = "edited by hand"
+    (specs / (target + ".json")).write_text(json.dumps(spec))
+    assert prepare_member_capabilities("A")["status"] == "unverified"
+
+
+def test_stop_following_refuses_single_tool_limits_an_independent_copy_cannot_keep(editor):
+    """Chat start enforces single-tool limits only for a saved setup, so a
+    detached copy would keep the limit in its file but lose the refusal."""
+    service, home, specs, parent = editor
+    save(
+        service,
+        [
+            {
+                "section": "mcpServers",
+                "id": "search",
+                "action": "set",
+                "value": {"command": "search", "disabledTools": ["wipe"]},
+            }
+        ],
+        enroll=True,
+    )
+    with pytest.raises(CapabilityError, match="detach_tool_limits_unkept"):
+        _detach(service)
+    assert service.get("A")["mode"] == "inherited"
+
+
+def test_stop_following_refuses_a_removal_an_owned_template_refresh_would_restore(
+    editor, monkeypatch
+):
+    from kiro_crew import agent_capabilities as capabilities
+
+    service, home, specs, parent = editor
+    save(service, [{"section": "tools", "id": "read", "action": "remove"}], enroll=True)
+    monkeypatch.setattr(capabilities, "_parent_is_owned", lambda snap: True)
+    with pytest.raises(CapabilityError, match="detach_removal_unkept"):
+        _detach(service)
+    assert service.get("A")["mode"] == "inherited"
+    # The same removal under a template Crew does not own is kept as is.
+    monkeypatch.setattr(capabilities, "_parent_is_owned", lambda snap: False)
+    assert _detach(service)["mode"] == "legacy_snapshot"
+    assert spec_for(home, specs)["tools"] == []
+
+
+def test_stop_following_keeps_the_intent_when_the_governed_write_fails(editor, monkeypatch):
+    from kiro_crew import agent_capabilities as capabilities
+
+    service, home, specs, parent = editor
+    save(service, enroll=True)
+    target = json.loads((home / "config.json").read_text())["agents"]["A"]["kiro_agent"]
+    before = spec_for(home, specs)
+    generation = capabilities.governance_answer_generation()
+    monkeypatch.setattr(capabilities, "governance_answer_generation", lambda: generation + 1)
+    monkeypatch.setattr(
+        capabilities,
+        "sanitize_agent_config_governance",
+        lambda spec, *a, **k: spec.get("mcpServers", {}).pop("search", None),
+    )
+
+    def failing_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(capabilities, "atomic_write", failing_write)
+    with pytest.raises(OSError):
+        _detach(service)
+    assert agent_state.get_capabilities(target) is not None
+    assert spec_for(home, specs) == before

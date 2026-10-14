@@ -263,7 +263,7 @@ describe('crew capability draft editor with mocked HTTP', () => {
     expect(screen.getByRole('combobox', { name: 'Source for Search' })).toBeDisabled()
     expect(screen.getByTestId('capability-enroll-to-edit')).toHaveTextContent('Checked: edit overrides below. Unchecked: read-only.')
     expect(screen.queryByText('Tick “Follow the parent template” above to edit.')).toBeNull()
-    expect(screen.getByText('Not following parent (independent legacy snapshot)')).toBeInTheDocument()
+    expect(screen.getByText('Not following parent (own copy)')).toBeInTheDocument()
     const enroll = screen.getByRole('checkbox', { name: 'Follow the parent template' })
     // The guarantee is next to the checkbox, not buried in a long helper.
     expect(enroll.closest('label')).toHaveTextContent('Nothing changes until you save. Following keeps your values and empty fields.')
@@ -275,7 +275,7 @@ describe('crew capability draft editor with mocked HTTP', () => {
     // The badge names the SAVED state, so a ticked Follow box beside it reads
     // as a draft, not as a contradiction.
     expect(enroll).toBeChecked()
-    expect(screen.getByText('Not following parent (independent legacy snapshot)')).toBeInTheDocument()
+    expect(screen.getByText('Not following parent (own copy)')).toBeInTheDocument()
     // The pane calls its pending edits a draft everywhere (footer, confirm, stale
     // notice), so the badge uses the same word instead of the editor's generic one.
     expect(screen.getByText('Unsaved draft')).toBeInTheDocument()
@@ -284,6 +284,56 @@ describe('crew capability draft editor with mocked HTTP', () => {
     await review()
     expect(previewBodies[0].enroll).toBe(true)
     expect(previewBodies[0].operations).toEqual([])
+  })
+
+  it('lets a following member stop following the parent after a confirm', async () => {
+    const detachBodies: unknown[] = []
+    server.use(http.post(`${endpoint}/detach`, async ({ request }) => {
+      detachBodies.push(await request.json())
+      view = { ...view, mode: 'legacy_snapshot', revision: 'r2', parent_changes: [] }
+      return HttpResponse.json(view)
+    }))
+    const { saved } = mount(); await ready()
+    const stop = screen.getByRole('button', { name: 'Stop following the parent' })
+    expect(stop).toHaveAccessibleDescription("Keeps the current values as this member's own. Parent changes stop arriving.")
+    // Keep following closes the confirm and sends nothing.
+    fireEvent.click(stop)
+    expect(await screen.findByText('Stop following the parent for crewA?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep following' }))
+    await waitFor(() => expect(screen.queryByText('Stop following the parent for crewA?')).toBeNull())
+    expect(detachBodies).toEqual([])
+    fireEvent.click(stop)
+    // The confirm names where the kept copy is edited afterwards: the crew editor's template pane.
+    expect(await screen.findByText(/crewA keeps every value it uses now, as its own copy\. Changes to atlas will no longer reach it\. You then edit those values in the “Built from” pane;/)).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('capability-detach-confirm'))
+    await waitFor(() => expect(detachBodies).toEqual([{ revision: 'r1' }]))
+    await waitFor(() => expect(saved).toHaveBeenCalled())
+    // Back to an independent copy: the way back in is the enroll checkbox again.
+    expect(await screen.findByRole('checkbox', { name: 'Follow the parent template' })).not.toBeChecked()
+    expect(screen.queryByRole('button', { name: 'Stop following the parent' })).toBeNull()
+    expect(saveBodies).toEqual([])
+  })
+
+  it('offers stop following only on a clean pane, and never to a member that does not follow', async () => {
+    mount(); await ready()
+    await pickState('Search', 'Inherited')
+    expect(screen.getByRole('button', { name: 'Stop following the parent' })).toBeDisabled()
+    expect(screen.getByText('Save or discard your draft first.')).toBeInTheDocument()
+  })
+
+  it('shows no stop following control on an independent member', async () => {
+    view.mode = 'shared'
+    mount(); await ready()
+    expect(screen.queryByRole('button', { name: 'Stop following the parent' })).toBeNull()
+  })
+
+  it('names a refused stop following by its code and keeps the member following', async () => {
+    server.use(http.post(`${endpoint}/detach`, () => HttpResponse.json({ error: 'materialization_pending', code: 'materialization_pending' }, { status: 409 })))
+    mount(); await ready()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop following the parent' }))
+    fireEvent.click(await screen.findByTestId('capability-detach-confirm'))
+    expect(await screen.findByText(/materialization_pending/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop following the parent' })).toBeInTheDocument()
   })
 
   it('keeps tool exposure, agent approvals and MCP approvals separate', async () => {
