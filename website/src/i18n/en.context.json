@@ -740,6 +740,7 @@
     "pages.settings.appModels.title": "Heading of the Settings > Chat > Model group that lists one model picker per installed app; 'Apps' means the user's installed apps.",
     "pages.settings.appModels.failed_to_save": "Inline error after a per-app model pick failed to save; {{app}} is the app's display name.",
     "pages.settings.appModels.inherit_named": "Option in each app's model picker meaning 'pick nothing here and use the Default Model setting'; {{model}} is that model's id and is never translated. Not a verb telling the user to act.",
-    "pages.settings.appModels.inherit_auto": "Same option as inherit_named when the Default Model setting is unset, so the provider picks; 'auto' names that automatic choice."
+    "pages.settings.appModels.inherit_auto": "Same option as inherit_named when the Default Model setting is unset, so the provider picks; 'auto' names that automatic choice.",
+    "components.crashNotice.native_log_off": "Red notice inside the desktop crash banner, shown while the app's detailed log file is switched off; 'session' means one run of the desktop app since it started, not a chat session, and 'the log' is that detailed log file, not the crash records."
   }
 }
