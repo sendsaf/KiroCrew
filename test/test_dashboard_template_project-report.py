@@ -860,8 +860,110 @@ class TestTheAgentPicksTheLanguage:
             "earlier",
             "answered",
             "undo",
+            "replied",
+            "reopen",
+            "waiting",
         ):
             assert f"W('{key}')" in script, f"{key} is not read from ui_words"
+
+
+class TestACardAnsweredInTheChat:
+    """A reply in the chat folds the crewmate's cards, which the page cannot see itself.
+
+    Pinned against the source for what a regex can pin; the behaviour is driven in
+    ``website/src/test/projectReportPage.test.ts``, where a JS engine runs the page.
+    """
+
+    def test_it_compares_the_hosts_two_stamps_and_needs_both(self, script: str) -> None:
+        body = script.split("function repliedInChat()")[1].split("\n  }")[0]
+        assert "last_user_at" in script.split("function lastUserAt()")[1].split("\n")[0]
+        assert ".written_at" in body and ".for_you" in body
+        assert re.search(r"isFinite\(s\) && isFinite\(w\) && s > w", body), (
+            "a card folds on one readable stamp, so an unreadable one can hide a card "
+            "the reader never answered"
+        )
+
+    def test_an_answered_card_is_counted_apart_from_the_ones_that_wait(self, script: str) -> None:
+        block = re.search(r"function needsYou\(list, scope\) \{(.*?)\n  \}", script, re.S)
+        assert block, "the page has no needsYou"
+        body = block.group(1)
+        assert re.search(r"if \(isReplied\([^)]*\)\) replied \+= 1;\s*else mine \+= 1;", body)
+        assert "var fromWorkers = drawn - mine - replied;" in body, (
+            "an answered card is read as a worker row, so the fold's own count is raised "
+            "by the cards the reader already answered"
+        )
+
+    def test_it_folds_under_waiting_on_the_crewmate_with_its_own_word(self, script: str) -> None:
+        assert "fold(W('waiting'), waiting.length, ws)" in script, (
+            "a card folded only by a chat reply sits under Answered, which says it is "
+            "finished while its line says it waits on the crewmate"
+        )
+        assert "fold(W('answered'), picked.length, ps)" in script
+        assert "W('replied')" in script.split("function sentLine(row)")[1].split("\n    }")[0]
+        for key in ("word_replied:", "word_waiting:"):
+            assert key in script.split("'zh-CN': {")[0]
+            assert key in script.split("'zh-CN': {")[1]
+
+    def test_needs_you_returns_the_waiting_count(self, script: str) -> None:
+        block = re.search(r"function needsYou\(list, scope\) \{(.*?)\n  \}", script, re.S)
+        assert block, "the page has no needsYou"
+        assert re.search(r"replied: replied, waiting: waiting \}", block.group(1)), (
+            "the folded asks have no count of their own, so the header and the KPI "
+            "drop them with nothing shown"
+        )
+
+    def test_the_fold_mark_lasts_as_long_as_the_flash_it_draws(
+        self, loaded: tuple[Any, str], script: str
+    ) -> None:
+        """The waiting fold keeps its mark for `FLASH_MS`, which stands for the length of
+        the `pr-flash` animation. Two numbers for one length drift apart silently: a
+        shorter mark cuts the flash off, a longer one replays it on a later redraw."""
+        _, html = loaded
+        sheet = re.search(r"--pr-motion-slow:\s*(\d+)ms;", html)
+        mark = re.search(r"var FLASH_MS = (\d+);", script)
+        assert sheet and mark, "the flash length or the mark's length is no longer spelled"
+        assert mark.group(1) == sheet.group(1)
+
+    def test_undo_unfolds_it_against_the_reply_it_was_folded_by(self, script: str) -> None:
+        body = script.split("function sentLine(row)")[1].split("\n    }")[0]
+        assert "deskReopened[row.key] = lastUserAt();" in body
+
+    def test_a_card_folded_by_the_chat_shows_card_and_a_picked_one_keeps_undo(
+        self, script: str
+    ) -> None:
+        body = script.split("function sentLine(row)")[1].split("\n    }")[0]
+        assert "picked ? W('undo') : W('reopen')" in body, (
+            "a card folded only by a chat reply reads Undo, which suggests it cancels "
+            "what the person said in the chat"
+        )
+        assert "word_reopen:" in script.split("'zh-CN': {")[0]
+        assert "word_reopen:" in script.split("'zh-CN': {")[1]
+
+    def test_every_word_the_page_reads_is_one_a_verdict_may_carry(
+        self, loaded: tuple[Any, str], script: str
+    ) -> None:
+        """A word the page offers to override must be a key the write accepts.
+
+        `verdict.words` declares its keys, and a write naming any other key is refused
+        whole as `wrong_shape`, so a word missing from the shape is worse than missing
+        from the page: a lead writing it loses its whole verdict, not the one label."""
+        manifest, _ = loaded
+        words = manifest.fields["verdict"].shape.properties["words"]
+        read = set(re.findall(r"\bW\('([a-z_]+)'\)", script))
+        assert {"replied", "reopen", "waiting"} <= read
+        assert read <= set(words.properties), sorted(read - set(words.properties))
+
+    def test_the_upkeep_tells_the_crewmate_to_rewrite_after_the_person_speaks(
+        self, loaded: tuple[Any, str]
+    ) -> None:
+        manifest, _ = loaded
+        upkeep = manifest.fields["for_you"].upkeep
+        assert upkeep is not None
+        assert "after the person speaks" in upkeep.when, (
+            "nothing tells the crewmate to rewrite for_you after a reply, so a reply "
+            "about something else leaves every open ask folded"
+        )
+        assert "after the person speaks write the list again" in upkeep.how
 
 
 #: Every way a script can turn a string into markup. The page draws what a crewmate
