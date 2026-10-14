@@ -179,6 +179,9 @@ export const STREAM_ERROR_CODE_KEY: Record<string, string> = {
   // Amazon Transcribe refused the chosen custom vocabulary. Retrying cannot help,
   // so the sentence names the setting that can.
   stt_transcribe_vocabulary_rejected: 'lib.sttProviders.stream_error_vocabulary_rejected',
+  // Streaming gate refused (stt.streaming=false or provider not streaming-capable).
+  // Added so both Meetings and the dashboard dictation hook show the actionable message.
+  stt_streaming_disabled: 'apps.meetings.session.sttStreamingDisabled',
   // Mixed languages are picked but the gateway's amazon-transcribe package predates
   // the parameters they need. Upgrading it, or picking one language, is the fix.
   stt_transcribe_sdk_outdated: 'lib.sttProviders.stream_error_sdk_outdated',

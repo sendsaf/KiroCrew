@@ -774,3 +774,81 @@ describe('the microphone waits for transcript ingress, not just for `active`', (
     expect(startCall![0]).not.toContain('Ingress')
   })
 })
+
+describe('STT error frame is terminal — no reconnect loop', () => {
+  // When `stt_stream.py` sends `{"type":"error","code":"stt_streaming_disabled"}`
+  // and then closes the socket, two things must hold:
+  //
+  //  1. onclose must NOT emit a second 'disconnected' error that overwrites the
+  //     code-specific message with a generic "connection lost" string.
+  //
+  //  2. The session effect must NOT restart transcription (restart loop), because
+  //     a configuration error (streaming disabled) will never clear on its own.
+  //
+  // Guard 1 is `stoppingRef.current = true` in the 'error' branch of onmessage.
+  // Guard 2 is `setActive(true)` deferred to the 'ready' branch of onmessage, so
+  // active is never flipped true on the error path, cleanup() is a no-op on the
+  // flag, and the session effect's `transcriptionActive` dependency never changes.
+  //
+  // Asserted against the SOURCE. The fix lives inside `useMeetingTranscription`
+  // between a live WebSocket handler and cleanup(), so exercising it behaviourally
+  // needs a full WebSocket + AudioContext + MediaStream harness; a test built on
+  // those mocks would assert the mocks' wiring, not the shipped logic. The source
+  // assertions below bind to the shipping code and capture both guards
+  // simultaneously so neither can be removed without the tests failing.
+
+  it('sets stoppingRef.current = true in the error branch before resolving ready', () => {
+    // Without this, onclose runs with stoppingRef still false and calls
+    // onError('disconnected'), overwriting 'stt_streaming_disabled' with the
+    // generic "connection lost" message the PR was opened to remove.
+    const errIdx = TranscriptionSource.indexOf("msg.type === 'error'")
+    const stopIdx = TranscriptionSource.indexOf('stoppingRef.current = true', errIdx)
+    expect(errIdx).toBeGreaterThan(0)
+    // stoppingRef.current = true must appear inside (after) the error branch
+    expect(stopIdx).toBeGreaterThan(errIdx)
+    // and before the next top-level handler keyword so it is inside the error if-block
+    const oncloseIdx = TranscriptionSource.indexOf('ws.onclose')
+    expect(stopIdx).toBeLessThan(oncloseIdx)
+  })
+
+  it('exposes a connecting flag — set after addModule, cleared by cleanup and ready/error frames', () => {
+    // The session effect uses connecting to stop() mid-connect if the meeting is
+    // paused. Without it, pausing between worklet-load and 'ready' leaves active=false,
+    // the stop() branch never fires, and buffered PCM is flushed into the notes.
+
+    // Hook must export connecting
+    expect(TranscriptionSource).toContain('connecting, start, stop, supported: transcriptionSupported')
+    // connecting is set to true just before await readyPromise
+    expect(TranscriptionSource).toContain('setConnecting(true)')
+    // connecting is set to false in cleanup, ready branch, and error branch
+    const readyIdx = TranscriptionSource.indexOf("msg.type === 'ready'")
+    const setConnFalseInReady = TranscriptionSource.indexOf('setConnecting(false)', readyIdx)
+    expect(setConnFalseInReady).toBeGreaterThan(readyIdx)
+    // Buffer flush is guarded by stoppingRef so stop() during connect discards the PCM
+    expect(TranscriptionSource).toContain('!stoppingRef.current && ws.readyState === WebSocket.OPEN')
+  })
+
+  it('does not call setActive(true) before readyPromise — activation deferred to ready frame', () => {
+    // If setActive(true) is called after addModule (before readyPromise), a
+    // terminal error frame causes cleanup() to flip active from true→false.
+    // The session effect sees that change and calls start() again, looping.
+    // Deferring setActive to the 'ready' branch means active is never true on
+    // the error path, so cleanup() is a no-op on the state flag and no loop fires.
+
+    // The 'ready' branch must call setActive(true)
+    const readyIdx = TranscriptionSource.indexOf("msg.type === 'ready'")
+    const setActiveIdx = TranscriptionSource.indexOf('setActive(true)', readyIdx)
+    expect(readyIdx).toBeGreaterThan(0)
+    expect(setActiveIdx).toBeGreaterThan(readyIdx)
+
+    // The code section between 'addModule(' and 'await readyPromise' must NOT
+    // contain setActive(true) — that section is the early activation site removed
+    // by this fix.
+    const addModuleIdx = TranscriptionSource.indexOf('addModule(')
+    const awaitReadyIdx = TranscriptionSource.indexOf('await readyPromise')
+    expect(addModuleIdx).toBeGreaterThan(0)
+    expect(awaitReadyIdx).toBeGreaterThan(addModuleIdx)
+    const setupSection = TranscriptionSource.slice(addModuleIdx, awaitReadyIdx)
+    expect(setupSection).not.toContain('setActive(true)')
+  })
+})

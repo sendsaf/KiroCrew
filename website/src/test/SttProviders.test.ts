@@ -216,6 +216,10 @@ describe('a streaming session that failed', () => {
       'stt_max_duration_exceeded',
       'stt_model_missing',
       'stt_session_failed',
+      // stt_streaming_disabled: the gateway now upgrades the WebSocket and sends
+      // this code when streaming is off, so both Meetings and dictation surfaces
+      // can map it to a user-facing message.
+      'stt_streaming_disabled',
       'stt_transcribe_sdk_outdated',
       'stt_transcribe_vocabulary_rejected',
     ])

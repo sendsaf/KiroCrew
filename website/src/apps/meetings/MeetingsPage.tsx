@@ -37,6 +37,7 @@ import {
 } from '../../components/ui'
 import { useDispatch } from 'react-redux'
 import { addNotification } from '../../store/notificationsSlice'
+import { dispatchLiveNotification } from '../../hooks/notificationEvent'
 import { meetingsApi, safeMeetingId, type CalendarEvent, type MeetingSummary } from './api'
 import MeetingView from './MeetingView'
 import SettingsView from './SettingsView'
@@ -142,14 +143,13 @@ function useNotifier(): (message: string, opts?: { type?: 'info' | 'success' | '
   const dispatch = useDispatch()
   return useCallback(
     (message, opts) => {
-      dispatch(
-        addNotification({
-          ts: String(Date.now()),
-          title: message,
-          body: '',
-          kind: opts?.type === 'error' ? 'error' : opts?.type === 'success' ? 'success' : 'info',
-        }),
-      )
+      const kind = opts?.type === 'error' ? 'error' : opts?.type === 'success' ? 'success' : 'info'
+      const note = { ts: String(Date.now()), title: message, body: '', kind } as const
+      dispatch(addNotification(note))
+      // Surface errors as live banners (not just a bell badge) — the bug report
+      // shows users clicking Start 30× because the refusal was invisible. Limited
+      // to `kind === 'error'` so routine success/info confirmations do not interrupt.
+      if (kind === 'error') dispatchLiveNotification(note)
     },
     [dispatch],
   )
