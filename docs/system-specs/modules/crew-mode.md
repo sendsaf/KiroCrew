@@ -978,7 +978,24 @@ until it is placed in one. `dashboard.tailscale.pin_scope`, which the route take
 the value the loader applies (`config.sections.effective_pin_scope`: case, spaces,
 fallback to `node`). A stored card whose `risk` differs from the one its kind and params
 now derive, because a setting was reclassified, keeps loading with the newly derived
-`risk` rather than being dropped; every other derived field must still match. A reminder that runs once is a `schedule.create` card with `at` (a local
+`risk` rather than being dropped; every other derived field must still match. An `mcp.share`
+card (`{server, shared}`) shares one MCP server across chats in one press through the
+same `POST /api/mcp-gateway/servers/stub` the Settings button sends. Sharing is
+`code_exec`: the shared copy runs outside the chat sandbox, so the card lists each
+`Command` it approves and each declared env line as a `Setting` row (the value, or its
+hidden digest), and its apply step carries the
+`expected_launch` of that display, so a launch that moved before the press is refused.
+A launch it cannot display refuses the card (`launch_unreadable`). Stopping is
+`tighten`. Undo of a share stops sharing, and turns page-wide sharing back off when the
+card turned it on; a stop offers no Undo (`reshare_needs_review`),
+because sharing again would approve whatever launch was read before the stop, possibly
+one an agent edited. Its primary button names the action ("Share server" / "Stop
+sharing"). Commands are shown whole, never shortened. It refuses the leakage classes
+(`share_refused`, one line naming the class) and shows a `Saves` row only when the
+gateway measured the per-chat copies running now. With page-wide sharing off, a
+sharing card also turns it on (a second apply step, `POST /api/mcp-gateway/enable`),
+shows that as a `Sharing Off -> On` row, and names every other marked server that
+starts sharing with it, in a row and in the card title. A reminder that runs once is a `schedule.create` card with `at` (a local
 ISO-8601 date-time, no offset) instead of `cron_expr`. `search_docs` searches and pages
 through `kiro_crew/docs/*.md` only, by the directory's own listing, and `find_ui` searches
 the packaged dashboard location index
