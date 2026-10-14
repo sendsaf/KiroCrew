@@ -306,7 +306,14 @@ def _url_payload_command(n: int) -> str:
 #: other caller are byte-identical, and the stream suspension still wins. Then by
 #: 4 more because only a value no earlier pass touched is deferred: a partly
 #: claimed value is still redacted per delta, gaps and all.
-_PACKAGE_LINE_BUDGET = 29_165
+#:
+#: Raised for the grep bracket-range selector: a ``[...]`` operand reads ``-`` as
+#: a range, so ``[AWS-x]`` selects the AWS credentials while its text looks like
+#: the exempt hyphenated-token shape. Adds a blanket fail-closed bracket selector
+#: — a single operand scan to a ``[`` in grep's own pattern with the ``AWS``
+#: prefix after it, refused whatever the bracket's internal shape — with its
+#: explaining comment, and widens the literal-selector gap to cross line breaks.
+_PACKAGE_LINE_BUDGET = 29_205
 
 #: Ceiling on any ONE file in the package. This is what the bound is really for --
 #: a package total says nothing about a single file growing back into a second
