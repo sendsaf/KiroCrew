@@ -311,7 +311,9 @@ class TestFormatDashboardUrls:
     @patch.dict("os.environ", {}, clear=True)
     @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
     @patch(f"{_MOD}.machine_hostname", return_value="Mac-1234.local")
-    def test_a_hanging_hostname_lookup_cannot_stall_startup(self, _mh: object, _dp: object) -> None:
+    def test_a_hanging_hostname_lookup_cannot_stall_startup(
+        self, _mh: object, _dp: object, monkeypatch, tmp_path
+    ) -> None:
         """The Remote hint is cosmetic; the event loop it runs on is not.
 
         A GitHub macOS runner's own hostname does not resolve and the resolver
@@ -323,7 +325,24 @@ class TestFormatDashboardUrls:
         import threading
         import time
 
+        import kiro_crew.config.paths as _paths
+        import kiro_crew.dashboard.urls as urls_mod
+
+        # Pin the default-home resolver so data_home() / config_dir() calls
+        # from the resolver daemon land in a scratch dir instead of ~/.kiro/crew.
+        # The daemon thread is intentionally abandoned by _resolve_hostname_bounded
+        # and may still be running after the @patch.dict KIROCREW_HOME window
+        # closes, which would otherwise set _resolved_home to the real default.
+        monkeypatch.setattr(_paths, "_resolve_default_home", lambda: tmp_path / "default")
+
         release = threading.Event()
+        resolver_threads: list[threading.Thread] = []
+        _real_Thread = threading.Thread
+
+        def _capturing_Thread(*args: object, **kwargs: object) -> threading.Thread:
+            t = _real_Thread(*args, **kwargs)
+            resolver_threads.append(t)
+            return t
 
         def _hang(_host: str) -> str:
             release.wait(30)
@@ -332,12 +351,19 @@ class TestFormatDashboardUrls:
         with (
             patch(f"{_MOD}.socket.gethostbyname", side_effect=_hang),
             patch(f"{_MOD}.HOSTNAME_RESOLVE_TIMEOUT_SECS", 0.2),
+            patch.object(urls_mod.threading, "Thread", _capturing_Thread),
         ):
             started = time.monotonic()
             try:
                 lines = format_dashboard_urls("http://localhost:5476", port=5476, local_only=True)
             finally:
                 release.set()
+            # Join the resolver thread INSIDE the patch scope so a thread that
+            # starts late still calls _hang rather than the real gethostbyname.
+            # After release.set() the thread completes almost immediately.
+            for t in resolver_threads:
+                t.join(timeout=5)
+
         assert time.monotonic() - started < 5
         assert not any("Remote" in ln for ln in lines)
 
