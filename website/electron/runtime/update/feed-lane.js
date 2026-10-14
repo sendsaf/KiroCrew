@@ -41,6 +41,12 @@ function createFeedLane({
   channelForVersion,
   launchCheckDelayMs,
   checkIntervalMs,
+  // Called before every discovery. When true the gateway's security policy
+  // owns updates on this install and the Electron feed lane stands down: no
+  // check, no download, no notification. The renderer notifies the main
+  // process via update:notify-policy-governed (ipc-registrar.js) when the
+  // gateway status reports a policy provider governs a bundled install.
+  isPolicyGoverned = () => false,
 }) {
   let updateReady = false;
   let downloading = false;
@@ -131,6 +137,16 @@ function createFeedLane({
    */
   async function safeCheck() {
     if (checking) return;
+    // A security policy provider owns updates on this install. The Electron
+    // feed lane stands down: the provider handles discovery and apply through
+    // the gateway, and running the Electron feed check alongside it would
+    // compete for the same bytes. The renderer clears any stale "found" state
+    // by emitting not-available when governance is detected.
+    if (isPolicyGoverned()) {
+      log.info("[update] policy provider governs this install — feed lane stands down");
+      emit("not-available", {});
+      return;
+    }
     if (installing || quitHandled) {
       // Install activity: the gateway is stopped on purpose and the process
       // is handing off to the platform installer. The poll timer already

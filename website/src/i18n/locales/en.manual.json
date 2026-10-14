@@ -7290,6 +7290,7 @@
         "commits_behind_one": "{{count}} commit behind",
         "commits_behind_other": "{{count}} commits behind",
         "updates_managed_by_policy": "Updates for this install are managed by an operator-defined update policy. New versions arrive through the mechanism it defines.",
+        "updates_managed_by_policy_desktop": "Your organization's IT policy manages updates to this app. Contact your administrator if you need a different version.",
         "updates_managed_externally": "Updates for this install are managed by an external package manager. Use that package manager to get new versions.",
         "updates_managed_externally_by": "Updates for this install are managed by {{managedBy}}. Use it to get new versions.",
         "automatic_updates_unavailable_dev_build": "Automatic updates are unavailable in this build (development build).",

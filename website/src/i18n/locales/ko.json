@@ -15289,6 +15289,7 @@
         "commits_ahead_other": "{{count}}개 커밋 앞섬",
         "commits_behind_other": "{{count}}개 커밋 뒤처짐",
         "updates_managed_by_policy": "이 설치의 업데이트는 운영자가 정의한 업데이트 정책으로 관리됩니다. 새 버전은 해당 메커니즘을 통해 제공됩니다.",
+        "updates_managed_by_policy_desktop": "Your organization's IT policy manages updates to this app. Contact your administrator if you need a different version.",
         "updates_managed_externally": "이 설치의 업데이트는 외부 패키지 관리자가 관리합니다. 새 버전은 해당 패키지 관리자로 받으세요.",
         "updates_managed_externally_by": "이 설치의 업데이트는 {{managedBy}}이(가) 관리합니다. 새 버전은 그것으로 받으세요.",
         "a_new_version": "새 버전",

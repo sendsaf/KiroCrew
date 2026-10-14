@@ -15289,6 +15289,7 @@
         "commits_ahead_other": "{{count}} コミット先行",
         "commits_behind_other": "{{count}} コミット遅れ",
         "updates_managed_by_policy": "このインストールの更新は、運用者が定義した更新ポリシーで管理されています。新しいバージョンはその仕組みで届きます。",
+        "updates_managed_by_policy_desktop": "Your organization's IT policy manages updates to this app. Contact your administrator if you need a different version.",
         "updates_managed_externally": "このインストールの更新は外部のパッケージマネージャーが管理しています。新しいバージョンはそのパッケージマネージャーで取得してください。",
         "updates_managed_externally_by": "このインストールの更新は {{managedBy}} が管理しています。新しいバージョンはそれで取得してください。",
         "a_new_version": "新しいバージョン",

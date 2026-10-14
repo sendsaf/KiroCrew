@@ -10,7 +10,7 @@ import { Card, CardTitle, Btn } from '../../components/ui'
 import { SettingsToggle } from '../../components/settings'
 import { useBranding } from '../../hooks/useBranding'
 import { useAppDispatch, useAppSelector } from '../../store'
-import { setUpdateProgress } from '../../store/dashboardSlice'
+import { setUpdateProgress, selectPolicyGoverned } from '../../store/dashboardSlice'
 import { codeBrowserBranchUrl, codeBrowserCommitUrl } from '../../lib/codeBrowser'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import SegmentedControl from '../../components/SegmentedControl'
@@ -1091,6 +1091,9 @@ export function AboutPanel() {
   // owns them, so self-managed installer copy would instruct the user to run
   // the exact mechanism the policy excluded.
   const gwManagedByCommand = useAppSelector(s => s.dashboard.status?.update_managed_by) === 'command'
+  // True when the provider governs this bundled install and can apply on this
+  // platform. Shared predicate: see selectPolicyGoverned in dashboardSlice.
+  const isGatewayPolicyManaged = useAppSelector(selectPolicyGoverned)
   // In-app arm+approve applies only where the backend probed the managed-venv
   // shape; managed_by alone also covers bare source installs whose arm would 409.
   const gwCanArm = useAppSelector(s => s.dashboard.status?.update_can_arm) === true
@@ -2021,6 +2024,15 @@ export function AboutPanel() {
                       // OS and hide the way back.
                       ? i18nT('pages.settings.aboutPanel.automatic_updates_unavailable_channel')
                       : i18nT('pages.settings.aboutPanel.automatic_updates_unavailable_platform')}
+            </p>
+          ) : isGatewayPolicyManaged ? (
+            // The gateway's security policy provider owns updates on this
+            // bundled install. The intro line and the Check button are hidden:
+            // clicking Check would return "not-available" from the feed lane
+            // that stands down, which is false when the provider has an update
+            // ready.
+            <p className="text-sm text-text" data-testid="gateway-policy-managed-note">
+              {i18nT('pages.settings.aboutPanel.updates_managed_by_policy_desktop')}
             </p>
           ) : (
             <div className="flex flex-col gap-2.5">

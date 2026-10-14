@@ -15789,6 +15789,7 @@
         "commits_behind_many": "{{count}} commit indietro",
         "commits_behind_other": "{{count}} commit indietro",
         "updates_managed_by_policy": "Gli aggiornamenti di questa installazione sono gestiti da una politica di aggiornamento definita dall'operatore. Le nuove versioni arrivano tramite quel meccanismo.",
+        "updates_managed_by_policy_desktop": "Your organization's IT policy manages updates to this app. Contact your administrator if you need a different version.",
         "updates_managed_externally": "Gli aggiornamenti di questa installazione sono gestiti da un gestore di pacchetti esterno. Usa quel gestore di pacchetti per ottenere le nuove versioni.",
         "updates_managed_externally_by": "Gli aggiornamenti di questa installazione sono gestiti da {{managedBy}}. Usalo per ottenere le nuove versioni.",
         "a_new_version": "Una nuova versione",
