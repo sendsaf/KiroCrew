@@ -757,9 +757,20 @@ The CI workflow requires this repository, a push, a merge-group event or an
 `contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id)`.
 A `merge_group` run's actor is the person who queued the pull request, so the
 same list admits it without a new entry.
-Other PR activities (including edits, reopens and labels) stay hosted even for
-an admitted actor: that actor did not supply the code being run. The same
-restriction applies to every inline PR route and both platform resolvers.
+Other PR activities (reopens, ready-for-review, labels and edits) stay hosted
+even for an admitted actor. The list admits accounts, and the check reads
+`github.actor_id`: on `synchronize` that is the account that pushed the head,
+and on `opened` the account that opened the pull request. On the other
+activities it is only whoever clicked. A same-repository head can carry commits
+pushed by a write-access account the list does not carry, such as a
+collaborator added after the list was last synced or an automation account,
+so admitting those activities would let any listed account start that code on
+the fleet with one click. A change that admits them has to check who pushed
+the head commit, not who triggered the event. The cost of the exclusion is a
+known trade: measured in October 2026, about 117 jobs an hour (roughly 7,500
+runner-minutes a day) fall back to hosted runners on same-repository pull
+requests. Fork pull requests stay hosted either way. The same restriction
+applies to every inline PR route and both platform resolvers.
 The same actor check covers the existing inline routes, including every
 unconditional Fast Gate. Pages and the main ratchet audit also admit manual
 runs from listed actors. The four non-agentic code-review checks
@@ -770,7 +781,7 @@ Their permissions and triggers are unchanged. `sast` alone changed its steps:
 it dropped its job container and installs the pinned Semgrep on the runner.
 Sensitive Change Review uses the fleet on every PR and review event, not just
 `opened`/`synchronize`: it checks out only default-branch scripts and runs no
-PR code, so the "actor did not supply the code" reason does not apply.
+PR code, so the "clicker is not the pusher" reason does not apply.
 PR Readiness uses the same reasoning on its `pull_request_target` runs, about
 2,500 a day, with the fork check on `github.event.pull_request.head.repo.full_name`.
 Its `workflow_run` runs stay hosted: they carry the `in_progress` merge-guard
