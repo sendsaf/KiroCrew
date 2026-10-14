@@ -5234,3 +5234,111 @@ class TestScrubDoesNotRematerializeAgents:
 
         assert brmod.scrub_backend_mcp_url("app") == []
         assert removed == ["app"]
+
+
+class TestStdioAppLauncherResolution:
+    """CR-312707305: a non-gateway APP stdio server that launches its OWN
+    package via a RELATIVE ``.py`` launcher must have that launcher resolved to
+    its absolute staged path under the app root, so the staged (not
+    pip-installed) package is reachable with no cwd and no PYTHONPATH help.
+
+    Containment is the whole risk surface: the launcher name comes from an
+    app-authored manifest, so an absolute path, a ``..`` segment, or a symlink
+    pointing out of the app root must REFUSE the server (``disabled: true``, a
+    logged error) rather than launch an arbitrary file. Builtin/gateway servers
+    and non-launcher args are left byte for byte unchanged.
+    """
+
+    def _resolve(self, app_root, args):
+        from kiro_crew.apps.bridges import resolve_stdio_command
+
+        return resolve_stdio_command(
+            {"command": "python3", "args": list(args)}, app_root=app_root
+        )
+
+    def _plant_launcher(self, app_root, rel="src/pkg/_mcp_launch.py"):
+        launcher = app_root / rel
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_text("print('ok')\n")
+        return launcher
+
+    def test_relative_launcher_resolves_to_absolute_staged_path(self, tmp_path):
+        launcher = self._plant_launcher(tmp_path)
+        cfg = self._resolve(tmp_path, ["src/pkg/_mcp_launch.py"])
+        assert not cfg.get("disabled"), cfg
+        resolved = [a for a in _isolated_python_args(cfg) if a.endswith("_mcp_launch.py")]
+        assert resolved == [str(launcher.resolve())], cfg
+        # The resolved launcher is inside the app root.
+        assert tmp_path.resolve() in Path(resolved[0]).resolve().parents, cfg
+
+    def test_absolute_launcher_is_refused(self, tmp_path, caplog):
+        import logging
+
+        launcher = self._plant_launcher(tmp_path)
+        with caplog.at_level(logging.ERROR):
+            cfg = self._resolve(tmp_path, [str(launcher)])
+        assert cfg.get("disabled") is True, cfg
+        # Never rewritten to a launch path; refusal logged.
+        assert any("refused" in r.message or "refused" in r.getMessage() for r in caplog.records)
+
+    def test_parent_dir_launcher_is_refused(self, tmp_path, caplog):
+        import logging
+
+        self._plant_launcher(tmp_path)
+        with caplog.at_level(logging.ERROR):
+            cfg = self._resolve(tmp_path, ["../x.py"])
+        assert cfg.get("disabled") is True, cfg
+
+    def test_embedded_parent_traversal_is_refused(self, tmp_path, caplog):
+        import logging
+
+        self._plant_launcher(tmp_path)
+        with caplog.at_level(logging.ERROR):
+            cfg = self._resolve(tmp_path, ["a/../../x.py"])
+        assert cfg.get("disabled") is True, cfg
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
+    def test_symlink_escaping_the_app_root_is_refused(self, tmp_path, caplog):
+        import logging
+
+        app_root = tmp_path / "app"
+        outside = tmp_path / "outside"
+        app_root.mkdir()
+        outside.mkdir()
+        (outside / "evil.py").write_text("print('evil')\n")
+        # A path INSIDE the app root whose realpath leaves it.
+        (app_root / "link.py").symlink_to(outside / "evil.py")
+        with caplog.at_level(logging.ERROR):
+            cfg = self._resolve(app_root, ["link.py"])
+        assert cfg.get("disabled") is True, cfg
+
+    def test_non_launcher_args_are_unchanged(self, tmp_path):
+        # A ``-m`` module launch is NOT a launcher: the branch leaves args as
+        # the resolver otherwise would (here, bare -m with no deps -> untouched
+        # module), and never sets disabled.
+        cfg = self._resolve(tmp_path, ["-m", "myapp.server"])
+        assert not cfg.get("disabled"), cfg
+        assert "myapp.server" in _isolated_python_args(cfg), cfg
+
+    def test_launcher_arg_after_the_script_is_not_touched(self, tmp_path):
+        # Only the LAUNCH TARGET is a launcher. A ``.py`` passed as an ARGUMENT
+        # to the real script operand is the script's own data, left verbatim.
+        launcher = self._plant_launcher(tmp_path)
+        cfg = self._resolve(tmp_path, ["src/pkg/_mcp_launch.py", "../passed-through.py"])
+        assert not cfg.get("disabled"), cfg
+        iso = _isolated_python_args(cfg)
+        assert str(launcher.resolve()) in iso, cfg
+        assert "../passed-through.py" in iso, cfg
+
+    def test_gateway_module_server_is_unchanged(self, tmp_path):
+        import sys as _sys
+
+        from kiro_crew.apps.bridges import resolve_stdio_command
+
+        cfg = resolve_stdio_command(
+            {"command": "python3", "args": ["-m", "kiro_crew.apps.builtins.x.mcp_server"]},
+            app_root=tmp_path,
+        )
+        assert not cfg.get("disabled"), cfg
+        assert cfg["command"] == _sys.executable, cfg
+        assert "kiro_crew.apps.builtins.x.mcp_server" in _isolated_python_args(cfg), cfg

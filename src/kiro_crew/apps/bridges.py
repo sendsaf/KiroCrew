@@ -15,6 +15,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import ntpath
 import os
 import re
 import shutil
@@ -2673,6 +2674,79 @@ def _live_port_for(app_name: str, live_port: int | None) -> int | None:
 _BARE_PYTHON = frozenset({"python", "python3", "py"})
 
 
+def _resolve_app_launcher_arg(cfg: dict, app_root: Path) -> bool:
+    """Resolve an app's OWN relative ``.py`` launcher arg to its absolute
+    staged path under ``app_root``, in place. Returns ``True`` when the server
+    must be REFUSED (a containment violation), having set ``cfg["disabled"]``.
+
+    Only the LAUNCH TARGET is considered -- the first token CPython treats as
+    the script operand (``_py_target_index``), never an interpreter option and
+    never an argument the launcher itself receives. The target is rewritten
+    only when it is a RELATIVE path ending in ``.py``: a bare ``-m`` module, a
+    ``-c`` program, an absolute path, or a non-Python operand is left for the
+    rest of the resolver to handle exactly as before.
+
+    WHY THIS EXISTS: an app whose own package is staged (``apps/<id>/src/...``)
+    and not pip-installed cannot be reached by ``-m its.package`` -- the
+    package is not importable and the non-gateway python branch injects no
+    PYTHONPATH when the app ships no ``requirements.txt``. The app instead
+    ships a launcher that registers its package from the launcher file's own
+    location. The manifest can name that launcher only RELATIVE to the app
+    root, and kiro-cli spawns these stdio servers under the untrusted SESSION
+    cwd -- so a relative arg must be anchored to the app's install root here,
+    the one place that knows it.
+
+    CONTAINMENT (an app-authored manifest string is untrusted): an absolute
+    target or any ``..`` segment is refused BEFORE joining; after joining, the
+    REAL path (symlinks followed) must sit inside the REAL app root, compared
+    with ``os.path.commonpath`` on realpaths, never a string prefix. A refusal
+    does not start the server (``disabled: true``, honored by kiro-cli) and
+    logs an error; the raw arg is never used as a launch path.
+    """
+    args = list(cfg.get("args") or [])
+    ti = _py_target_index(args)
+    if ti is None:
+        return False
+    target = args[ti]
+    if not isinstance(target, str) or not target.endswith(".py"):
+        return False
+    # Reject absolute paths and any parent-dir segment BEFORE joining, so a
+    # crafted target can never escape by the join itself.
+    if os.path.isabs(target) or ntpath.isabs(target):
+        logger.error(
+            "App launcher %r is an absolute path; stdio MCP server refused "
+            "(launcher must be relative to the app root).",
+            target,
+        )
+        cfg["disabled"] = True
+        return True
+    parts = re.split(r"[\\/]+", target)
+    if any(part == ".." for part in parts):
+        logger.error(
+            "App launcher %r contains a parent-directory segment; stdio MCP server refused.",
+            target,
+        )
+        cfg["disabled"] = True
+        return True
+    try:
+        real_root = os.path.realpath(app_root)
+        real_target = os.path.realpath(os.path.join(real_root, target))
+        contained = os.path.commonpath([real_root, real_target]) == real_root
+    except (OSError, ValueError):
+        contained = False
+    if not contained:
+        logger.error(
+            "App launcher %r resolves outside the app root %s; stdio MCP server refused.",
+            target,
+            app_root,
+        )
+        cfg["disabled"] = True
+        return True
+    args[ti] = real_target
+    cfg["args"] = args
+    return False
+
+
 def resolve_stdio_command(cfg: dict, app_root: Path | None = None) -> dict:
     """Resolve a bare stdio MCP ``command`` to an absolute path, venv first.
 
@@ -2873,6 +2947,29 @@ def resolve_stdio_command(cfg: dict, app_root: Path | None = None) -> dict:
             cfg["command"] = sys.executable
         else:
             cfg["command"] = resolve_app_python(app_root)
+            # App launcher resolution: an app whose own package is STAGED
+            # (not pip-installed) ships a launcher script that bootstraps
+            # its package from the launcher's own __file__; `-m its.package`
+            # cannot work because the package is not importable and this
+            # branch injects no PYTHONPATH (no requirements.txt). The
+            # manifest can only name the launcher RELATIVE to the app root,
+            # and these servers start under the untrusted SESSION cwd, so a
+            # relative arg never resolves to the staged file. Rewrite the
+            # app's own relative .py launch target to its absolute staged
+            # path under app_root, with strict containment; a violation
+            # DISABLES the server (never falls back to the raw arg).
+            # Only for the no-deps gap this fix targets: when the app has
+            # a provisioned deps tree the shim/PYTHONPATH transport below
+            # already makes its package importable, and rewriting the
+            # target here would fight that path (and the deps_boot shim
+            # that expects the authored target). A staged app with no
+            # requirements.txt is exactly the case with no deps tree.
+            if (
+                app_root is not None
+                and not _deps_stamp_ok
+                and _resolve_app_launcher_arg(cfg, app_root)
+            ):
+                return cfg
             # Provisioned-deps launch shim (same reasoning as the backend
             # spawn): PYTHONPATH never processes .pth files, so a python
             # launcher with provisioned (or expected) deps routes through
