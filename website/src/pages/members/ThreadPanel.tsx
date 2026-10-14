@@ -21,6 +21,7 @@
  * keyboard user lands where they left the chat.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import TypingDots from '../../components/chat/TypingDots'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUp, RotateCw, X } from 'lucide-react'
@@ -342,11 +343,7 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
           )}
           {replying && !live?.text && (
             <li className="flex items-center gap-1.5 mt-3 px-1 text-muted" data-testid="thread-replying" role="status">
-              <span className="flex gap-0.5" aria-hidden="true">
-                <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" style={{ animationDelay: '0ms' }} />
-                <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" style={{ animationDelay: '150ms' }} />
-                <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" style={{ animationDelay: '300ms' }} />
-              </span>
+              <TypingDots size="sm" />
               <span className="text-[12px]">{t('pages.chat.thread.replying', { name: crewmateLabel || crewmateName })}</span>
             </li>
           )}

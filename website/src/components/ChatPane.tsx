@@ -37,6 +37,7 @@ import { pinCandidateKey, usePinnedPrompt } from '../pages/chat/usePinnedPrompt'
 import { useJevAutoSend } from '../pages/chat/useJevAutoSend'
 import type { DisplayItem } from '../pages/chat/types'
 import { useSlotActivity } from '../pages/members/useSlotActivity'
+import type { PillActivity } from '../pages/members/pillActivity'
 import AgentDropdownList, { DefaultAgentRow, ManageAgentsFooter, defaultWriteFailureOf, defaultWriteKind, isCrewmateChat } from './AgentDropdownList'
 import type { DefaultWriteFailure } from './AgentDropdownList'
 import { agentSwitchFailureMessage } from '../utils/agentSwitchFeedback'
@@ -123,6 +124,10 @@ import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
  * Messages stream live from the store; per-slot metadata comes from
  * s.dashboard.slots. Server reads/writes go through React Query + the api client.
  */
+
+/** The caption's reading while the slots frame says the turn is stopping (one
+ *  identity, so the held caption sees no new reading per frame). */
+const STOPPING_ACTIVITY: PillActivity = { kind: 'stopping' }
 
 /** Delay before the post-send bottom pin, so the optimistic bubble's commit has
  *  landed in the tail window the pin mounts (ChatPage uses the same figure). */
@@ -569,10 +574,21 @@ export default function ChatPane({
   // working indicator: read through the SAME seam the DM header's identity
   // pill reads (`useSlotActivity` over the slot's live status record), so the
   // two can never name one moment differently (same `delegatedOnly` input).
-  const liveActivity = useSlotActivity(crewmate ? slotKey : '', {
+  const slotActivity = useSlotActivity(crewmate ? slotKey : '', {
     running: crewmateLive,
     delegatedOnly: !!paneSlot?.subagents_running && !paneSlot?.running,
   })
+  // The ghost-carousel footer this caption replaces read "stopping" from BOTH
+  // the stream state and the slots frame's `stopping` flag (a Stop pressed in
+  // another tab, or on a background slot, reaches this pane only as the
+  // flag), so the caption folds the flag in too. Compacting still wins, as it
+  // does in `resolvePillActivity`. The header pill reads `useSlotActivity`
+  // directly and is unchanged.
+  const paneSlotStopping = !!paneSlot?.stopping
+  const liveActivity = useMemo<PillActivity>(
+    () => (paneSlotStopping && slotActivity.kind !== 'compacting' ? STOPPING_ACTIVITY : slotActivity),
+    [paneSlotStopping, slotActivity],
+  )
   // The unfiltered rows, handed to the row set for the one read that must see
   // what the filter dropped (the steer-chip decision reads the policy-block
   // inject row). `undefined` for an ordinary chat, so its renderer set does not
@@ -1994,34 +2010,53 @@ export default function ChatPane({
               </>
             ),
             belowRows: (
-              /* The same working indicator the full chat page shows (the ghost-pose
-                 carousel, theme-swappable via themeBranding): a running turn in a
-                 pane — a member DM, a split pane — was otherwise invisible between
-                 tool steps. Inside the scroll container, after the last message,
-                 so it reads as "the reply is coming" exactly where the reply will
-                 land. Stop/regenerate chrome stays page-level: the pane derives
-                 the footer's inputs from its own per-slot stream state. A
-                 crewmate's current step is the one-line status directly above
-                 it, mounted for the whole live turn so the indicator never
-                 moves while steps come and go (#18238). Keyed by the slot: the
-                 line holds each step briefly (useHeldActivity), and the Members
-                 page rebinds this one pane to another crewmate without
-                 remounting it, so without the key B's chat would open on A's
-                 held step. A new key is a fresh mount: B's reading at once. */
+              /* The working indicator. Inside the scroll container, after the
+                 last message, so it reads as "the reply is coming" exactly where
+                 the reply will land. Stop/regenerate chrome stays page-level: the
+                 pane derives the indicator's inputs from its own per-slot stream
+                 state.
+                 A crewmate's chat draws a typing bubble (three dots in the
+                 crewmate's own bubble) with its current step as the one-line
+                 caption under it, mounted for the whole live turn so nothing
+                 moves while steps come and go (#18238, #19997); the chat page's
+                 ghost-pose carousel is NOT mounted beside it, or two things
+                 would move at once. Keyed by the slot: the caption holds each
+                 step briefly (useHeldActivity), and the Members page rebinds
+                 this one pane to another crewmate without remounting it, so
+                 without the key B's chat would open on A's held step. A new key
+                 is a fresh mount: B's reading at once.
+                 Every other pane — a split pane of an ordinary chat — shows the
+                 same indicator the full chat page shows (the ghost-pose
+                 carousel, theme-swappable via themeBranding): a running turn
+                 was otherwise invisible between tool steps. */
               <>
               {greetingShown && crewmateGreeting}
-              {crewmate && crewmateLive && <CrewmateLiveActivity key={slotKey} activity={liveActivity} />}
-              <ChatFooter
-                running={running || !!paneSlot?.running}
-                stopping={streamState === 'stopping' || !!paneSlot?.stopping}
-                state={streamState}
-                lastRole={messages[messages.length - 1]?.role ?? ''}
-                streamTick={
-                  messages[messages.length - 1]?.role === 'streaming'
-                    ? (messages[messages.length - 1]?.content.length ?? 0)
-                    : 0
-                }
-              />
+              {crewmate
+                ? crewmateLive && (
+                  <CrewmateLiveActivity
+                    key={slotKey}
+                    activity={liveActivity}
+                    streamingText={messages[messages.length - 1]?.role === 'streaming' && streamState === 'streaming'}
+                    streamTick={
+                      messages[messages.length - 1]?.role === 'streaming'
+                        ? (messages[messages.length - 1]?.content.length ?? 0)
+                        : 0
+                    }
+                  />
+                )
+                : (
+                  <ChatFooter
+                    running={running || !!paneSlot?.running}
+                    stopping={streamState === 'stopping' || !!paneSlot?.stopping}
+                    state={streamState}
+                    lastRole={messages[messages.length - 1]?.role ?? ''}
+                    streamTick={
+                      messages[messages.length - 1]?.role === 'streaming'
+                        ? (messages[messages.length - 1]?.content.length ?? 0)
+                        : 0
+                    }
+                  />
+                )}
               </>
             ),
           }}
