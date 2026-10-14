@@ -6201,6 +6201,16 @@ class GatewayOrchestrator:
                 # selects the "still failing" wording on an alert that DOES go out
                 # because the reminder window has expired.
                 is_dup = fh == job.last_failure_hash
+                # For agent (LLM) jobs the gateway exception handler is the only
+                # place that knows the failure text before record_failure() runs;
+                # command/script paths already set last_error before their own
+                # record_failure() call. Setting it here (if not already set by an
+                # earlier branch) lets record_failure()'s credential-error carve-out
+                # work for agent failures. The _execute() catcher overwrites it with
+                # str(exc) after the callback raises, so the final stored value is
+                # unchanged; the intermediate value is only read by record_failure().
+                if not job.last_error:
+                    job.last_error = _exc_text
                 if self._failure_alert_is_duplicate(job, fh):
                     # record_failure() is the counter's sole owner: a suppressed
                     # duplicate is still a failed run, so it must count toward
