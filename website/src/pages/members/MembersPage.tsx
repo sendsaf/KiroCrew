@@ -127,6 +127,8 @@ import { threadsApi, threadsQueryKey } from '../../api/threads'
 import ThreadPanel from './ThreadPanel'
 import CrewmateSwitcher, { CrewmateUnreadColumn } from './CrewmateSwitcher'
 import CrewProfilePanel, { PROFILE_FACE_PX, type ProfileTab } from './CrewProfilePanel'
+import CrewGoalsPane, { useMemberGoals } from './CrewGoals'
+import { sendTurn } from '../../chat-core/transport/sendTurn'
 import CrewComposer from './CrewComposer'
 import { createPortal } from 'react-dom'
 import { useCrewmateThreadsFlag } from '../../hooks/useCrewmateThreadsFlag'
@@ -2942,6 +2944,10 @@ export default function MembersPage() {
   // Same key and same queryFn as the pane inside (`crewWakeQueryKey` +
   // `api.crons()`), so opening the tab spends no second request and the chip can
   // never disagree with the list it summarizes.
+  // The first goal, for the profile card's About when the crewmate has no
+  // description: a crewmate made from a Create crewmate card starts with a goal
+  // and no description. Same query key as the Goals tab, so no second request.
+  const profileGoalsQuery = useMemberGoals(activeSlug, activeMemberName, !!profile)
   const schedulesCountQuery = useQuery({
     queryKey: crewWakeQueryKey(activeMemberName),
     queryFn: () => api.crons(),
@@ -5299,6 +5305,17 @@ export default function MembersPage() {
           // The profile card (crewmate-panel IA): the pill's surface. Notes,
           // Schedules and the work log are ITS tabs/pages now, so the three
           // bodies above mount here instead of on the side panel's strip.
+          // The Goals tab's "Track something in chat": the user's own message in
+          // this crewmate's thread, through the ordinary send path, so it shows in
+          // the transcript like anything they typed. A card floating over the
+          // thread closes so the reply is in view; a docked column stays.
+          const trackInChat = async (message: string): Promise<boolean> => {
+            if (!confirmedSlot) return false
+            const receipt = await sendTurn({ slot: confirmedSlot, message })
+            if (receipt.status === 'refused' || receipt.status === 'transport-error') return false
+            if (!profileDocked) requestCloseProfile()
+            return true
+          }
           const profilePanel = activeView && profile ? (
             <CrewProfilePanel
               key={`${active.name}:${profile.tab}:${profile.openNonce}`}
@@ -5307,6 +5324,8 @@ export default function MembersPage() {
               slotKey={activeSlot || active.slot_key}
               description={profileRegistryQuery.data?.agents.find((a) => a.name === active.name)?.description ?? ''}
               descriptionError={profileRegistryQuery.isError}
+              goal={profileGoalsQuery.data?.goals[0]?.text ?? ''}
+              goalError={profileGoalsQuery.isError}
               memoryLabel={t(PROFILE_MEMORY_KEYS[memberMemoryDisplay(activeView)])}
               // Only a crewmate's OWN (V2) store has a page to manage; the shared
               // global store is not this crewmate's, so that tile stays a readout.
@@ -5323,6 +5342,14 @@ export default function MembersPage() {
               newScheduleBody={schedulesBody}
               sessionsBody={sessionsBody}
               notesBody={notesBody}
+              goalsBody={activeSlug && activeMemberName ? (
+                <CrewGoalsPane
+                  slug={activeSlug}
+                  member={activeMemberName}
+                  name={crewDisplayName(activeView ?? active)}
+                  onTrackInChat={confirmedSlot ? trackInChat : undefined}
+                />
+              ) : null}
               faceRef={cardFaceRef}
               faceHidden={!!faceFlight}
               settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} /></Suspense>}
